@@ -1,0 +1,377 @@
+namespace btree
+
+/// `btree [OPTIONS] [DIRECTORY]...`: list files and folders as a tree.
+@derive(cli.Command)
+@cli.Command(version: "0.2.0", after_help: "btree is a Blood rewrite of tree 2.3.1.")
+pub struct Btree {
+    @cli.Command(short: "a", help: "All files are listed.")
+    all: bool,
+    @cli.Command(short: "d", help: "List directories only.")
+    dirs_only: bool,
+    @cli.Command(short: "l", help: "Follow symbolic links like directories.")
+    follow: bool,
+    @cli.Command(short: "f", help: "Print the full path prefix for each file.")
+    full_path: bool,
+    @cli.Command(short: "x", help: "Stay on current filesystem only.")
+    one_fs: bool,
+    @cli.Command(short: "L", value_name: "level", help: "Descend only level directories deep.")
+    depth: Option<u64>,
+    @cli.Command(short: "R", help: "Rerun tree when max dir level reached.")
+    rerun: bool,
+    @cli.Command(short: "P", value_name: "pattern", help: "List only those files that match the pattern given.")
+    pattern: Option<str>,
+    @cli.Command(short: "I", value_name: "pattern", help: "Do not list files that match the given pattern.")
+    exclude: Option<str>,
+    @cli.Command(long: "gitignore", help: "Filter by using .gitignore files.")
+    gitignore: bool,
+    @cli.Command(long: "gitfile", value_name: "file", help: "Explicitly read a gitignore file.")
+    gitfile: Option<str>,
+    @cli.Command(long: "ignore-case", help: "Ignore case when pattern matching.")
+    ignore_case: bool,
+    @cli.Command(long: "matchdirs", help: "Include directory names in -P pattern matching.")
+    match_dirs: bool,
+    @cli.Command(long: "metafirst", help: "Print meta-data at the beginning of each line.")
+    metafirst: bool,
+    @cli.Command(long: "prune", help: "Prune empty directories from the output.")
+    prune: bool,
+    @cli.Command(long: "info", help: "Print information about files found in .info files.")
+    info: bool,
+    @cli.Command(long: "infofile", value_name: "file", help: "Explicitly read info file.")
+    infofile: Option<str>,
+    @cli.Command(long: "noreport", help: "Turn off file/directory count at end of tree listing.")
+    no_report: bool,
+    @cli.Command(long: "charset", value_name: "X", help: "Use charset X for terminal/HTML and indentation line output.")
+    charset: Option<str>,
+    @cli.Command(long: "filelimit", value_name: "#", help: "Do not descend dirs with more than # files in them.")
+    filelimit: Option<u64>,
+    @cli.Command(long: "condense", help: "Condense directory singletons to a single line of output.")
+    condense: bool,
+    @cli.Command(short: "o", value_name: "filename", help: "Output to file instead of stdout.")
+    output: Option<str>,
+    @cli.Command(short: "q", help: "Print non-printable characters as '?'.")
+    question: bool,
+    @cli.Command(short: "N", help: "Print non-printable characters as is.")
+    raw: bool,
+    @cli.Command(short: "Q", help: "Quote filenames with double quotes.")
+    quoted: bool,
+    @cli.Command(short: "p", help: "Print the protections for each file.")
+    perm: bool,
+    @cli.Command(short: "u", help: "Displays file owner or UID number.")
+    user: bool,
+    @cli.Command(short: "g", help: "Displays file group owner or GID number.")
+    group: bool,
+    @cli.Command(short: "s", help: "Print the size in bytes of each file.")
+    size: bool,
+    @cli.Command(short: "h", help: "Print the size in a more human readable way.")
+    human: bool,
+    @cli.Command(long: "si", help: "Like -h, but use in SI units (powers of 1000).")
+    si: bool,
+    @cli.Command(long: "du", help: "Compute size of directories by their contents.")
+    du: bool,
+    @cli.Command(short: "D", help: "Print the date of last modification or (-c) status change.")
+    date: bool,
+    @cli.Command(long: "timefmt", value_name: "fmt", help: "Print and format time according to the format fmt.")
+    time_fmt: Option<str>,
+    @cli.Command(short: "F", help: "Appends '/', '=', '*', '@', '|' or '>' as per ls -F.")
+    classify: bool,
+    @cli.Command(long: "inodes", help: "Print inode number of each file.")
+    inodes: bool,
+    @cli.Command(long: "device", help: "Print device ID number to which each file belongs.")
+    device: bool,
+    @cli.Command(long: "acl", help: "Print permissions with a + if an ACL is present.")
+    acl: bool,
+    @cli.Command(long: "selinux", help: "Print the selinux security label if present.")
+    selinux: bool,
+    @cli.Command(short: "v", help: "Sort files alphanumerically by version.")
+    version_sort: bool,
+    @cli.Command(short: "t", help: "Sort files by last modification time.")
+    by_time: bool,
+    @cli.Command(short: "c", help: "Sort files by last status change time.")
+    by_ctime: bool,
+    @cli.Command(short: "U", help: "Leave files unsorted.")
+    unsorted: bool,
+    @cli.Command(short: "r", help: "Reverse the order of the sort.")
+    reverse: bool,
+    @cli.Command(long: "dirsfirst", alias: "dirs-first", help: "List directories before files (-U disables).")
+    dirs_first: bool,
+    @cli.Command(long: "filesfirst", alias: "files-first", help: "List files before directories (-U disables).")
+    files_first: bool,
+    @cli.Command(long: "sort", value_name: "X", help: "Select sort: name,version,size,mtime,ctime,none.")
+    sort: Option<str>,
+    @cli.Command(short: "i", help: "Don't print indentation lines.")
+    no_indent: bool,
+    @cli.Command(short: "A", help: "Print ANSI lines graphic indentation lines.")
+    ansi: bool,
+    @cli.Command(short: "S", help: "Print with CP437 (console) graphics indentation lines.")
+    cp437: bool,
+    @cli.Command(short: "n", long: "nocolor", help: "Turn colorization off always (-C overrides).")
+    no_color: bool,
+    @cli.Command(short: "C", long: "colorize", help: "Turn colorization on always.")
+    colorize: bool,
+    @cli.Command(long: "compress", value_name: "#", help: "Compress indentation lines.")
+    compress: Option<u64>,
+    @cli.Command(short: "X", help: "Prints out an XML representation of the tree.")
+    xml: bool,
+    @cli.Command(short: "J", help: "Prints out an JSON representation of the tree.")
+    json: bool,
+    @cli.Command(short: "H", value_name: "baseHREF", help: "Prints out HTML format with baseHREF as top directory.")
+    html: Option<str>,
+    @cli.Command(short: "T", value_name: "string", help: "Replace the default HTML title and H1 header with string.")
+    html_title: Option<str>,
+    @cli.Command(long: "nolinks", help: "Turn off hyperlinks in HTML output.")
+    no_links: bool,
+    @cli.Command(long: "hintro", value_name: "X", help: "Use file X as the HTML intro.")
+    html_intro: Option<str>,
+    @cli.Command(long: "houtro", value_name: "X", help: "Use file X as the HTML outro.")
+    html_outro: Option<str>,
+    @cli.Command(long: "hyperlink", help: "Turn on OSC 8 terminal hyperlinks.")
+    hyperlink: bool,
+    @cli.Command(long: "scheme", value_name: "X", help: "Set OSC 8 hyperlink scheme, default file://")
+    scheme: Option<str>,
+    @cli.Command(long: "authority", value_name: "X", help: "Set OSC 8 hyperlink authority/hostname.")
+    authority: Option<str>,
+    @cli.Command(long: "fromfile", help: "Reads paths from files (.=stdin)")
+    from_file: bool,
+    @cli.Command(long: "fromtabfile", help: "Reads trees from tab indented files (.=stdin)")
+    from_tab_file: bool,
+    @cli.Command(long: "fflinks", help: "Process link information when using --fromfile.")
+    fflinks: bool,
+    @cli.Command(long: "opt-toggle", help: "Enable option toggling.")
+    opt_toggle: bool,
+    @cli.Command(positional: true, value_name: "DIRECTORY", help: "Where each tree starts (default: .)")
+    dirs: Vec<str>,
+}
+
+/// The sort the flags ask for.
+pub fn sort_of(cmd: btree.Btree) -> btree.Sort {
+    if cmd.sort is .Some(name) {
+        if name == "version" { return .Version }
+        if name == "size" { return .Size }
+        if name == "mtime" { return .Mtime }
+        if name == "ctime" { return .Ctime }
+        if name == "none" { return .None }
+        return .Name
+    }
+    if cmd.version_sort { .Version } else if cmd.by_time { .Mtime } else if cmd.by_ctime { .Ctime } else if cmd.unsorted { .None } else { .Name }
+}
+
+/// An owned copy of an optional string from the command line.
+fn owned(opt: Option<str>) -> Option<str> {
+    if opt is .Some(text) {
+        .Some(text.clone())
+    } else {
+        .None
+    }
+}
+
+/// The text a `--flag VALUE` option holds, owned, or `fallback`.
+fn owned_or(opt: Option<str>, fallback: str) -> str {
+    if opt is .Some(text) {
+        text.clone()
+    } else {
+        fallback.clone()
+    }
+}
+
+/// The listing options `cmd` asks for.
+pub fn options(cmd: btree.Btree, color: bool) -> btree.Options {
+    btree.Options {
+        all: cmd.all,
+        dirs_only: cmd.dirs_only,
+        follow: cmd.follow,
+        full_path: cmd.full_path,
+        one_fs: cmd.one_fs,
+        depth: cmd.depth,
+        rerun: cmd.rerun,
+        pattern: btree.owned(cmd.pattern),
+        exclude: btree.owned(cmd.exclude),
+        gitignore: cmd.gitignore,
+        gitfile: btree.owned(cmd.gitfile),
+        ignore_case: cmd.ignore_case,
+        match_dirs: cmd.match_dirs,
+        prune: cmd.prune,
+        metafirst: cmd.metafirst,
+        info: cmd.info,
+        infofile: btree.owned(cmd.infofile),
+        report: !cmd.no_report,
+        charset: btree.charset_of(cmd),
+        charset_name: btree.charset_name(cmd),
+        filelimit: cmd.filelimit,
+        condense: cmd.condense,
+        escape: btree.escape_of(cmd),
+        quoted: cmd.quoted,
+        perm: cmd.perm,
+        user: cmd.user,
+        group: cmd.group,
+        size: cmd.size,
+        human: cmd.human,
+        si: cmd.si,
+        du: cmd.du,
+        date: cmd.date,
+        time_fmt: btree.owned(cmd.time_fmt),
+        classify: cmd.classify,
+        inodes: cmd.inodes,
+        device: cmd.device,
+        acl: cmd.acl,
+        selinux: cmd.selinux,
+        sort: btree.sort_of(cmd),
+        reverse: cmd.reverse,
+        dirs_first: cmd.dirs_first && !cmd.unsorted,
+        files_first: cmd.files_first && !cmd.unsorted,
+        no_indent: cmd.no_indent,
+        color: color,
+        compress: cmd.compress ?? 0,
+        hyperlink: cmd.hyperlink,
+        scheme: btree.owned_or(cmd.scheme, "file://"),
+        authority: btree.owned_or(cmd.authority, ""),
+        format: btree.format_of(cmd),
+        html_base: btree.owned_or(cmd.html, ""),
+        html_title: btree.owned_or(cmd.html_title, "Directory Tree"),
+        html_nolinks: cmd.no_links,
+        html_intro: btree.owned(cmd.html_intro),
+        html_outro: btree.owned(cmd.html_outro),
+        fromfile: cmd.from_file,
+        fromtabfile: cmd.from_tab_file,
+        fflinks: cmd.fflinks,
+        opt_toggle: cmd.opt_toggle,
+    }
+}
+
+/// The drawing charset the flags ask for.
+pub fn charset_of(cmd: btree.Btree) -> btree.Charset {    if cmd.charset is .Some(name) {
+        if name == "ascii" { return .Ascii }
+        if name == "utf8" || name == "UTF-8" || name == "utf-8" { return .Utf8 }
+        if name == "ansi" { return .Ansi }
+        if name == "cp437" { return .Cp437 }
+        return .Utf8
+    }
+    if cmd.ansi { .Ansi } else if cmd.cp437 { .Cp437 } else { .Utf8 }
+}
+
+/// The charset name the structured formats put in their headers.
+pub fn charset_name(cmd: btree.Btree) -> str {
+    if cmd.charset is .Some(name) {
+        name.clone()
+    } else if cmd.cp437 {
+        "IBM437".clone()
+    } else {
+        "UTF-8".clone()
+    }
+}
+
+/// How unprintable bytes are shown.
+pub fn escape_of(cmd: btree.Btree) -> btree.Escape {
+    if cmd.question { .Question } else if cmd.raw { .Raw } else { .Octal }
+}
+
+/// The output format the flags ask for.
+pub fn format_of(cmd: btree.Btree) -> btree.Format {
+    if cmd.json { .Json } else if cmd.xml { .Xml } else if cmd.html is .Some(_) { .Html } else { .Text }
+}
+
+/// Whether this run is painted: `-C` always, `-n` never, otherwise a terminal without `NO_COLOR`.
+pub fn wants_color(cmd: btree.Btree) -> bool needs { std.sys.Env, std.sys.Stdio } {
+    if cmd.colorize {
+        true
+    } else if cmd.no_color {
+        false
+    } else {
+        std.sys.Stdio.is_tty(1) && std.sys.Env.var("NO_COLOR") is .None
+    }
+}
+
+/// The host name `--hyperlink` puts in its URLs.
+pub fn host_name(cmd: btree.Btree) -> str needs { std.sys.Env, std.sys.Fs } {
+    if cmd.authority is .Some(name) {
+        return name.clone()
+    }
+    if std.sys.Env.var("HOSTNAME") is .Some(name) {
+        return name.trim()
+    }
+    (std.sys.Fs.read_text("/proc/sys/kernel/hostname") ?? "").trim()
+}
+
+/// Renders every path the command names.
+pub fn render(cmd: btree.Btree) -> btree.Listing needs { std.sys.FsSys, std.sys.Fs, std.sys.Clock, std.sys.Stdio, std.sys.Env } {
+    let opts = btree.options(cmd, btree.wants_color(cmd))
+    let names = if opts.user || opts.group { btree.load_names(opts.user, opts.group) } else { btree.Names {} }
+    let ctx = btree.Context { opts: opts.clone(), names: btree.Names { users: names.users.clone(), groups: names.groups.clone() }, git: Map.new(), infos: Map.new() }
+    let intro_text: Option<str> = .None
+    if opts.html_intro is .Some(file) {
+        intro_text = btree.read_text_at(file)
+    }
+    let outro_text: Option<str> = .None
+    if opts.html_outro is .Some(file) {
+        outro_text = btree.read_text_at(file)
+    }
+    let authority = if opts.hyperlink { btree.host_name(cmd) } else { "" }
+    let cwd = if opts.hyperlink { try { std.sys.cwd()? } catch { std.sys.IoError { .. } => "/".clone() } } else { "" }
+    let look = btree.Look { opts: opts.clone(), names: names, authority: authority, cwd: cwd, intro_text: intro_text, outro_text: outro_text }
+    let roots = btree.roots(mut ctx, cmd.dirs)
+    match opts.format {
+        .Json => btree.json(roots, look),
+        .Xml => btree.xml(roots, look),
+        .Html => btree.html(roots, look),
+        _ => btree.text(roots, look),
+    }
+}
+
+/// `root` with its `--du` sizes added up, when the options ask for them.
+fn weigh_root(move n: btree.Node, opts: btree.Options) -> btree.Node {
+    let out = n
+    if opts.du {
+        let _ = btree.weigh(mut out, opts.clone())
+    }
+    out
+}
+
+/// The scanned roots, defaulting to `.` and reading `--fromfile` input when asked.
+pub fn roots(mut ctx: btree.Context, dirs: Vec<str>) -> Vec<btree.Node> needs { std.sys.FsSys, std.sys.Fs, std.sys.Stdio } {
+    let out: Vec<btree.Node> = []
+    if ctx.opts.fromfile || ctx.opts.fromtabfile {
+        if dirs.is_empty() {
+            let root = btree.load_virtual_stdin(mut ctx)
+            out.push(btree.weigh_root(root, ctx.opts.clone()))
+            return out
+        }
+        for path in dirs {
+            let root = btree.load_virtual(mut ctx, path.clone())
+            out.push(btree.weigh_root(root, ctx.opts.clone()))
+        }
+        return out
+    }
+    if dirs.is_empty() {
+        let root = btree.scan(mut ctx, ".", ".")
+        out.push(btree.weigh_root(root, ctx.opts.clone()))
+        return out
+    }
+    for path in dirs {
+        let root = btree.scan(mut ctx, path, path.clone())
+        out.push(btree.weigh_root(root, ctx.opts.clone()))
+    }
+    out
+}
+
+pub fn main() -> u8 needs { std.sys.FsSys, std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Clock } {
+    try {
+        let cmd = cli.parse<btree.Btree>(std.os.args())?
+        if cmd.depth is .Some(levels) && levels == 0 {
+            std.sys.Stdio.eprintln("btree: Invalid level, must be greater than 0.")
+            return 1
+        }
+        let listing = btree.render(cmd)
+        if cmd.output is .Some(file) {
+            std.sys.Fs.write(file, std.bytes.Bytes.into_vec(listing.text))?
+        } else {
+            std.sys.Stdio.write_out(listing.text)?
+        }
+        if listing.clean { 0 } else { 2 }
+    } catch {
+        std.sys.IoError { kind: .BrokenPipe, .. } => 0,
+        std.sys.IoError { .. } => {
+            std.sys.Stdio.eprintln("btree: cannot write output")
+            1
+        }
+        u => cli.report(u),
+    }
+}

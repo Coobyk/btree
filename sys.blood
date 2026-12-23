@@ -1,0 +1,68 @@
+namespace btree
+
+/// The metadata of `path` itself, never of what a link names.
+pub fn lstat_at(path: str) -> Option<std.sys.CStat> needs { std.sys.FsSys } {
+    let st = std.sys.zero_stat()
+    let ok = try {
+        std.sys.FsSys.lstat(path, mut st)?
+    } catch {
+        std.os.Errno { code: _ } => return .None
+    }
+    if ok != 0 {
+        return .None
+    }
+    .Some(st)
+}
+
+/// The metadata of what `path` finally names, following symbolic links.
+pub fn target_stat(path: str) -> Option<std.sys.Stat> needs { std.sys.Fs } {
+    let st = try {
+        std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(path))?
+    } catch {
+        std.sys.IoError { .. } => return .None
+    }
+    .Some(st)
+}
+
+/// The file-type bits for `kind`.
+pub fn kind_bits(kind: std.sys.FileKind) -> u16 {
+    if kind is .Dir {
+        0o040000
+    } else if kind is .File {
+        0o100000
+    } else if kind is .Symlink {
+        0o120000
+    } else {
+        0
+    }
+}
+
+/// The `FileKind` a `st_mode` names.
+pub fn kind_of(mode: u16) -> std.sys.FileKind {
+    match mode & 0o170000 {
+        0o040000 => .Dir,
+        0o100000 => .File,
+        0o120000 => .Symlink,
+        _ => .Other,
+    }
+}
+
+/// Whether `mode` is a directory's.
+pub fn is_dir_mode(mode: u16) -> bool {
+    mode & 0o170000 == 0o040000
+}
+
+/// `size` as an unsigned byte count.
+pub fn size_of(size: i64) -> u64 {
+    if size < 0 { 0 } else { size.to_u64() }
+}
+
+/// A `std.time.Timestamp` for a `timespec`.
+pub fn stamp(t: std.os.Timespec) -> std.time.Timestamp {
+    std.time.Timestamp { ns: t.sec * 1_000_000_000 + t.nsec }
+}
+
+/// The `chmod` bits of a mode, without its kind.
+pub fn perms(mode: u16) -> u16 {
+    mode & 0o7777
+}

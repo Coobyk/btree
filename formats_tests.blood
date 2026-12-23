@@ -1,0 +1,119 @@
+namespace btree
+
+/// A small tree to render in the format tests.
+fn sample() -> btree.Node {
+    let root = btree.Node {
+        name: "demo",
+        path: "demo",
+        kind: .Dir,
+        mode: 0o040755,
+        size: 4096,
+        dir: true,
+    }
+    let file = btree.Node {
+        name: "a.txt",
+        path: "demo/a.txt",
+        kind: .File,
+        mode: 0o100644,
+        size: 12,
+    }
+    let link = btree.Node {
+        name: "link",
+        path: "demo/link",
+        kind: .Symlink,
+        mode: 0o120777,
+        size: 5,
+        target: "a.txt",
+    }
+    root.entries.push(move file)
+    root.entries.push(move link)
+    root
+}
+
+fn look_of(opts: btree.Options) -> btree.Look {
+    btree.Look { opts: opts.clone(), names: btree.Names {}, authority: "host" }
+}
+
+test "json renders the tree and its report" {
+    provide { std.sys.Clock.Live } {
+        let opts = btree.Options {}
+        let listing = btree.json([btree.sample()], btree.look_of(opts))
+        let text = listing.text.to_str()?
+        assert text.contains("{\"type\":\"directory\",\"name\":\"demo\",\"contents\":[")
+        assert text.contains("{\"type\":\"file\",\"name\":\"a.txt\"}")
+        assert text.contains("{\"type\":\"link\",\"name\":\"link\",\"target\":\"a.txt\"}")
+        assert text.ends_with("{\"type\":\"report\",\"directories\":1,\"files\":2}\n]\n")
+    }
+}
+
+test "xml renders the tree and its report" {
+    provide { std.sys.Clock.Live } {
+        let opts = btree.Options {}
+        let listing = btree.xml([btree.sample()], btree.look_of(opts))
+        let text = listing.text.to_str()?
+        assert text.starts_with("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<tree>\n")
+        assert text.contains("<link name=\"link\" target=\"a.txt\"></link>")
+        assert text.ends_with("<directories>1</directories>\n        <files>2</files>\n    </report>\n</tree>\n")
+    }
+}
+
+test "html renders the tree and its report" {
+    let opts = btree.Options {}
+    let listing = provide { std.sys.Clock.Live } { btree.html([btree.sample()], btree.look_of(opts)) }
+    let text = listing.text.to_str()?
+    assert text.starts_with("<!DOCTYPE html>\n<html>\n")
+    assert text.contains("<a href=\"demo/a.txt\">a.txt</a><br>")
+    assert text.contains("1 directory, 2 files")
+    assert text.ends_with("</body>\n</html>\n")
+}
+
+test "compact json has no indentation" {
+    provide { std.sys.Clock.Live } {
+        let opts = btree.Options { no_indent: true }
+        let listing = btree.json([btree.sample()], btree.look_of(opts))
+        let text = listing.text.to_str()?
+        assert text == "[{\"type\":\"directory\",\"name\":\"demo\",\"contents\":[{\"type\":\"file\",\"name\":\"a.txt\"},{\"type\":\"link\",\"name\":\"link\",\"target\":\"a.txt\"}]},{\"type\":\"report\",\"directories\":1,\"files\":2}]\n"
+    }
+}
+
+test "html escapes names and url-encodes links" {
+    let root = btree.Node { name: "a<b", path: "a<b", kind: .Dir, dir: true }
+    let child = btree.Node { name: "x&y", path: "a<b/x&y", kind: .File }
+    root.entries.push(move child)
+    let listing = provide { std.sys.Clock.Live } { btree.html([root], btree.look_of(btree.Options {})) }
+    let text = listing.text.to_str()?
+    assert text.contains("href=\"a<b/x%26y\"")
+    assert text.contains(">x&amp;y</a>")
+}
+
+test "size text rounds as tree does" {
+    let opts = btree.Options { human: true }
+    assert btree.size_text(9216, opts) == "9.0K"
+    assert btree.size_text(10240, opts) == "10K"
+    assert btree.size_text(1024000, opts) == "1000K"
+}
+
+test "glob matches a star and a class" {
+    assert btree.glob("*.txt", "notes.txt", false)
+    assert btree.glob("a?c", "abc", false)
+    assert !btree.glob("[!a]*", "abc", false)
+    assert btree.glob("[!a]*", "xbc", false)
+}
+
+test "version compare orders digit runs by value" {
+    assert btree.vercmp("v2", "v10") == Ordering.Less
+    assert btree.vercmp("v2a", "v2b") == Ordering.Less
+    assert btree.vercmp("v1.2", "v1.2") == Ordering.Equal
+}
+
+test "gitignore rules parse negation and directories" {
+    let rule = btree.parse_rule("!build/")
+    assert rule.negate
+    assert rule.dir_only
+    assert rule.pattern == "build"
+    let rules: Vec<btree.Rule> = []
+    rules.push(btree.parse_rule("*.log"))
+    rules.push(btree.parse_rule("!keep.log"))
+    assert btree.ignored(rules, "drop.log", false)
+    assert !btree.ignored(rules, "keep.log", false)
+}

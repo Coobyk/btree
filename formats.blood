@@ -1,0 +1,879 @@
+namespace btree
+
+/// Renders `roots` as JSON, as `tree -J` does.
+pub fn json(move roots: Vec<btree.Node>, look: btree.Look) -> btree.Listing needs { std.sys.Clock } {
+    let opts = look.opts
+    btree.condense_all(mut roots, opts)
+    let tally = btree.Tally {}
+    let out = std.bytes.Bytes.new()
+    let w = btree.width_of(opts)
+    out.push_str("[")
+    if w > 0 { out.push_str("\n") }
+    for i in 0..roots.len() {
+        if opts.du && !roots[i].missing { tally.bytes += roots[i].size }
+        btree.json_node(mut out, roots[i], 0, true, look, mut tally)
+        if i + 1 < roots.len() {
+            if btree.has_contents(roots[i]) {
+                out.push_str(",")
+            }
+            if w > 0 { out.push_str("\n") }
+        }
+    }
+    if opts.report {
+        if w > 0 {
+            out.push_str("\n,")
+            btree.pad_levels(mut out, 1, w)
+        } else {
+            out.push_str(",")
+        }
+        out.push_str("{\"type\":\"report\",")
+        if opts.du {
+            out.push_str("\"size\":")
+            out.push_u64(tally.bytes)
+            out.push_str(",")
+        }
+        out.push_str("\"directories\":")
+        out.push_u64(tally.dirs)
+        if !opts.dirs_only {
+            out.push_str(",\"files\":")
+            out.push_u64(tally.files)
+        }
+        if w > 0 {
+            out.push_str("}\n]\n")
+        } else {
+            out.push_str("}]\n")
+        }
+    } else if w > 0 {
+        out.push_str("\n\n]\n")
+    } else {
+        out.push_str("]\n")
+    }
+    btree.Listing { text: out, clean: !tally.dirty }
+}
+
+/// Renders `roots` as XML, as `tree -X` does.
+pub fn xml(move roots: Vec<btree.Node>, look: btree.Look) -> btree.Listing needs { std.sys.Clock } {
+    let opts = look.opts
+    btree.condense_all(mut roots, opts)
+    let tally = btree.Tally {}
+    let out = std.bytes.Bytes.new()
+    let w = btree.width_of(opts)
+    out.push_str("<?xml version=\"1.0\" encoding=\"")
+    out.push_str(opts.charset_name.clone())
+    out.push_str("\"?>")
+    if w > 0 { out.push_str("\n") }
+    out.push_str("<tree>")
+    if w > 0 { out.push_str("\n") }
+    for i in 0..roots.len() {
+        if opts.du && !roots[i].missing { tally.bytes += roots[i].size }
+        btree.xml_node(mut out, roots[i], 0, true, look, mut tally)
+        if w > 0 { out.push_str("\n") }
+    }
+    if opts.report {
+        btree.pad_levels(mut out, 1, w)
+        out.push_str("<report>")
+        if w > 0 { out.push_str("\n") }
+        if opts.du {
+            btree.pad_levels(mut out, 2, w)
+            out.push_str("<size>")
+            out.push_u64(tally.bytes)
+            out.push_str("</size>")
+            if w > 0 { out.push_str("\n") }
+        }
+        btree.pad_levels(mut out, 2, w)
+        out.push_str("<directories>")
+        out.push_u64(tally.dirs)
+        out.push_str("</directories>")
+        if w > 0 { out.push_str("\n") }
+        if !opts.dirs_only {
+            btree.pad_levels(mut out, 2, w)
+            out.push_str("<files>")
+            out.push_u64(tally.files)
+            out.push_str("</files>")
+            if w > 0 { out.push_str("\n") }
+        }
+        btree.pad_levels(mut out, 1, w)
+        out.push_str("</report>")
+        if w > 0 { out.push_str("\n") }
+    }
+    out.push_str("</tree>")
+    if w > 0 { out.push_str("\n") }
+    btree.Listing { text: out, clean: !tally.dirty }
+}
+
+/// Renders `roots` as HTML, as `tree -H` does.
+pub fn html(move roots: Vec<btree.Node>, look: btree.Look) -> btree.Listing needs { std.sys.Clock } {
+    let opts = look.opts
+    btree.condense_all(mut roots, opts)
+    let tally = btree.Tally {}
+    let out = std.bytes.Bytes.new()
+    let intro_open = false
+    if look.intro_text is .Some(text) {
+        out.push_str(text)
+        intro_open = true
+    }
+    if !intro_open {
+        btree.html_head(mut out, opts)
+        out.push_str("\t<h1>")
+        out.push_str(opts.html_title.clone())
+        out.push_str("</h1><p>\n")
+    }
+    let g = btree.glyphs_of(opts)
+    let empty = std.bytes.Bytes.new()
+    for i in 0..roots.len() {
+        if opts.du && !roots[i].missing { tally.bytes += roots[i].size }
+        btree.html_node(mut out, roots[i], empty.clone(), empty.clone(), 0, true, g, look, mut tally, "")
+    }
+    if opts.report {
+        out.push_str("<br><br><p>\n\n")
+        out.push_str(btree.report_line(tally, opts))
+        out.push_str("\n</p>\n")
+    }
+    if look.outro_text is .Some(text) {
+        out.push_str(text)
+    } else {
+        btree.push_html_text(mut out, btree.HTML_FOOTER, opts)
+    }
+    btree.Listing { text: out, clean: !tally.dirty }
+}
+
+/// Folds every run of single-directory children when `--condense` asks for it.
+pub fn condense_all(mut roots: Vec<btree.Node>, opts: btree.Options) {
+    if !opts.condense {
+        return
+    }
+    for i in 0..roots.len() {
+        btree.fold_children(mut roots[i], opts)
+    }
+}
+
+/// Folds the children below `n`, then theirs.
+fn fold_children(mut n: btree.Node, opts: btree.Options) {
+    for i in 0..n.entries.len() {
+        btree.fold(mut n.entries[i])
+    }
+    for i in 0..n.entries.len() {
+        btree.fold_children(mut n.entries[i], opts)
+    }
+}
+
+/// What the nodes below `roots` add up to.
+pub fn tally_of(roots: Vec<btree.Node>, opts: btree.Options) -> btree.Tally {
+    let tally = btree.Tally {}
+    for i in 0..roots.len() {
+        if roots[i].missing {
+            tally.dirty = true
+            continue
+        }
+        if opts.du {
+            tally.bytes += roots[i].size
+        }
+        btree.add_tally(mut tally, roots[i], true, opts)
+    }
+    tally
+}
+
+/// Adds `n` and everything below it to `tally`.
+fn add_tally(mut tally: btree.Tally, n: btree.Node, root: bool, opts: btree.Options) {
+    btree.count(mut tally, n, root, opts)
+    for i in 0..n.entries.len() {
+        btree.add_tally(mut tally, n.entries[i], false, opts)
+    }
+}
+
+/// Appends `levels` indents of `width` spaces each.
+fn pad_levels(mut out: std.bytes.Bytes, levels: u64, width: u64) {
+    let n = levels * width
+    let chunk = "                                                                "
+    let left = n
+    while left >= 64 {
+        out.push_str(chunk)
+        left -= 64
+    }
+    if left > 0 {
+        out.push_str(chunk[0..left])
+    }
+}
+
+/// The inode number a structured format prints: roots and broken links show none.
+fn report_inode(n: btree.Node, root: bool) -> u64 {
+    if root {
+        0
+    } else if n.kind is .Symlink {
+        if n.broken { 0 } else { n.real_ino }
+    } else {
+        n.inode
+    }
+}
+
+/// The device number a structured format prints, following the same rule.
+fn report_dev(n: btree.Node, root: bool) -> u64 {
+    if root {
+        0
+    } else if n.kind is .Symlink {
+        if n.broken { 0 } else { n.real_dev }
+    } else {
+        n.dev
+    }
+}
+
+/// The name a structured format prints for `n`: its own, or its whole path under `-f`.
+fn format_label(n: btree.Node, root: bool, opts: btree.Options) -> str {
+    if opts.full_path && !root {
+        n.path.clone()
+    } else {
+        n.name.clone()
+    }
+}
+
+/// The `"type"` a node's kind is written as.
+pub fn kind_name(n: btree.Node) -> str {
+    if n.missing {
+        return "unknown"
+    }
+    if n.kind is .Dir {
+        "directory"
+    } else if n.kind is .Symlink {
+        "link"
+    } else if n.kind is .File {
+        "file"
+    } else {
+        match n.mode & 0o170000 {
+            0o010000 => "fifo",
+            0o140000 => "socket",
+            0o020000 => "char",
+            0o060000 => "block",
+            _ => "unknown",
+        }
+    }
+}
+
+/// Whether a JSON node opens a `"contents"` array.
+fn has_contents(n: btree.Node) -> bool {
+    n.entries.len() > 0 || n.error || n.over_limit > 0 || n.looped || n.missing
+}
+
+/// The message that follows a directory that could not be opened.
+pub fn problem(n: btree.Node) -> str {
+    let s = ""
+    if n.looped {
+        s.push("recursive, not followed")
+    } else if n.over_limit > 0 {
+        std.text.push_u64(mut s, n.over_limit)
+        s.push(" entries exceeds filelimit, not opening dir")
+    } else {
+        s.push("error opening dir")
+    }
+    s
+}
+
+/// `n` as JSON escape sequences.
+fn json_escape(mut out: std.bytes.Bytes, text: str) {
+    let dirty = false
+    let j = 0
+    while j < text.len() {
+        let c = text.byte(j)
+        if c == '"' || c == '\\' || c < ' ' {
+            dirty = true
+            break
+        }
+        j += 1
+    }
+    if !dirty {
+        out.push_str(text)
+        return
+    }
+    let i = 0
+    while i < text.len() {
+        let start = i
+        while i < text.len() {
+            let c = text.byte(i)
+            if c == '"' || c == '\\' || c < ' ' {
+                break
+            }
+            i += 1
+        }
+        if i > start {
+            out.push_str(text[start..i])
+        }
+        if i >= text.len() {
+            break
+        }
+        let c = text.byte(i)
+        if c == '"' {
+            out.push_str("\\\"")
+        } else if c == '\\' {
+            out.push_str("\\\\")
+        } else if c == '\t' {
+            out.push_str("\\t")
+        } else if c == '\n' {
+            out.push_str("\\n")
+        } else if c == '\r' {
+            out.push_str("\\r")
+        } else if c == '\x08' {
+            out.push_str("\\b")
+        } else if c == '\x0c' {
+            out.push_str("\\f")
+        } else {
+            out.push_str("\\u00")
+            btree.push_hex(mut out, c, false)
+        }
+        i += 1
+    }
+}
+
+/// Appends `c` as two hex digits, upper or lower case.
+fn push_hex(mut out: std.bytes.Bytes, c: u8, upper: bool) {
+    let digits = if upper { "0123456789ABCDEF" } else { "0123456789abcdef" }
+    out.push_byte(digits.byte(((c >> 4) & 15).to_u64()))
+    out.push_byte(digits.byte((c & 15).to_u64()))
+}
+
+/// Appends `text` with the five characters HTML and XML reserve escaped.
+fn markup_escape(mut out: std.bytes.Bytes, text: str) {
+    let dirty = false
+    let j = 0
+    while j < text.len() {
+        let c = text.byte(j)
+        if c == '&' || c == '<' || c == '>' || c == '"' {
+            dirty = true
+            break
+        }
+        j += 1
+    }
+    if !dirty {
+        out.push_str(text)
+        return
+    }
+    let i = 0
+    while i < text.len() {
+        let start = i
+        while i < text.len() {
+            let c = text.byte(i)
+            if c == '&' || c == '<' || c == '>' || c == '"' {
+                break
+            }
+            i += 1
+        }
+        if i > start {
+            out.push_str(text[start..i])
+        }
+        if i >= text.len() {
+            break
+        }
+        let c = text.byte(i)
+        if c == '&' {
+            out.push_str("&amp;")
+        } else if c == '<' {
+            out.push_str("&lt;")
+        } else if c == '>' {
+            out.push_str("&gt;")
+        } else {
+            out.push_str("&quot;")
+        }
+        i += 1
+    }
+}
+
+/// Appends `mode`'s permission bits as four octal digits.
+fn push_mode(mut out: std.bytes.Bytes, mode: u16) {
+    let bits = mode & 0o7777
+    out.push_u64(((bits >> 9) & 7).to_u64())
+    out.push_u64(((bits >> 6) & 7).to_u64())
+    out.push_u64(((bits >> 3) & 7).to_u64())
+    out.push_u64((bits & 7).to_u64())
+}
+
+/// One JSON object for `n` and its contents.
+fn json_node(mut out: std.bytes.Bytes, n: btree.Node, depth: u64, root: bool, look: btree.Look, mut tally: btree.Tally) needs { std.sys.Clock } {
+    let opts = look.opts
+    if n.missing { tally.dirty = true } else { btree.count(mut tally, n, root, opts) }
+    let w = btree.width_of(opts)
+    btree.pad_levels(mut out, depth + 1, w)
+    out.push_str("{\"type\":\"")
+    out.push_str(btree.kind_name(n))
+    out.push_str("\",\"name\":\"")
+    if opts.full_path && !root {
+        btree.json_escape(mut out, n.path)
+    } else {
+        btree.json_escape(mut out, n.name)
+    }
+    out.push_str("\"")
+    if !root && n.kind is .Symlink && n.target.len() > 0 {
+        out.push_str(",\"target\":\"")
+        btree.json_escape(mut out, n.target)
+        out.push_str("\"")
+    }
+    if n.info.len() > 0 {
+        out.push_str(",\"info\":\"")
+        btree.json_escape(mut out, n.info)
+        out.push_str("\"")
+    }
+    if opts.inodes {
+        out.push_str(",\"inode\":")
+        out.push_u64(btree.report_inode(n, root))
+    }
+    if opts.device {
+        out.push_str(",\"dev\":")
+        out.push_u64(btree.report_dev(n, root))
+    }
+    if opts.perm {
+        out.push_str(",\"mode\":\"")
+        btree.push_mode(mut out, n.mode)
+        out.push_str("\",\"prot\":\"")
+        btree.markup_escape(mut out, btree.perm_text(n, opts))
+        out.push_str("\"")
+    }
+    if opts.user {
+        out.push_str(",\"user\":\"")
+        btree.markup_escape(mut out, btree.user_text(n, look.names))
+        out.push_str("\"")
+    }
+    if opts.group {
+        out.push_str(",\"group\":\"")
+        btree.markup_escape(mut out, btree.group_text(n, look.names))
+        out.push_str("\"")
+    }
+    if opts.size || opts.human || opts.si || opts.du {
+        out.push_str(",\"size\":")
+        if opts.human || opts.si {
+            out.push_str("\"")
+            out.push_str(btree.size_text(n.size, opts))
+            out.push_str("\"")
+        } else {
+            out.push_u64(n.size)
+        }
+    }
+    if opts.date {
+        out.push_str(",\"time\":\"")
+        btree.markup_escape(mut out, btree.date_text(n, opts))
+        out.push_str("\"")
+    }
+    btree.json_contents(mut out, n, depth, look, mut tally)
+}
+
+/// The `"contents"` member of a JSON node, when the node has any to show.
+fn json_contents(mut out: std.bytes.Bytes, n: btree.Node, depth: u64, look: btree.Look, mut tally: btree.Tally) needs { std.sys.Clock } {
+    let failed = n.error || n.over_limit > 0 || n.looped || n.missing
+    let w = btree.width_of(look.opts)
+    if !failed && n.entries.is_empty() {
+        out.push_str("}")
+        return
+    }
+    out.push_str(",\"contents\":[")
+    if failed {
+        out.push_str("{\"error\": \"")
+        out.push_str(btree.problem(n))
+        out.push_str("\"}")
+        if w > 0 {
+            if depth == 0 {
+                out.push_str("\n")
+            }
+            btree.pad_levels(mut out, depth + 1, w)
+        }
+        out.push_str("]}")
+        return
+    }
+    if w > 0 {
+        out.push_str("\n")
+    }
+    let count = n.entries.len()
+    for i in 0..count {
+        btree.json_node(mut out, n.entries[i], depth + 1, false, look, mut tally)
+        if i + 1 < count {
+            out.push_str(",")
+            if w > 0 { out.push_str("\n") }
+        } else if w > 0 {
+            out.push_str("\n")
+        }
+    }
+    if w > 0 {
+        btree.pad_levels(mut out, depth + 1, w)
+    }
+    out.push_str("]}")
+}
+
+/// One XML element for `n` and its contents.
+fn xml_node(mut out: std.bytes.Bytes, n: btree.Node, depth: u64, root: bool, look: btree.Look, mut tally: btree.Tally) needs { std.sys.Clock } {
+    let opts = look.opts
+    if n.missing { tally.dirty = true } else { btree.count(mut tally, n, root, opts) }
+    let w = btree.width_of(opts)
+    btree.pad_levels(mut out, depth + 1, w)
+    out.push_str("<")
+    out.push_str(btree.kind_name(n))
+    out.push_str(" name=\"")
+    if opts.full_path && !root {
+        btree.markup_escape(mut out, n.path)
+    } else {
+        btree.markup_escape(mut out, n.name)
+    }
+    out.push_str("\"")
+    if !root && n.kind is .Symlink && n.target.len() > 0 {
+        out.push_str(" target=\"")
+        btree.markup_escape(mut out, n.target)
+        out.push_str("\"")
+    }
+    if n.info.len() > 0 {
+        out.push_str(" info=\"")
+        btree.markup_escape(mut out, n.info)
+        out.push_str("\"")
+    }
+    if opts.inodes {
+        out.push_str(" inode=\"")
+        out.push_u64(btree.report_inode(n, root))
+        out.push_str("\"")
+    }
+    if opts.device {
+        out.push_str(" dev=\"")
+        out.push_u64(btree.report_dev(n, root))
+        out.push_str("\"")
+    }
+    if opts.perm {
+        out.push_str(" mode=\"")
+        btree.push_mode(mut out, n.mode)
+        out.push_str("\" prot=\"")
+        btree.markup_escape(mut out, btree.perm_text(n, opts))
+        out.push_str("\"")
+    }
+    if opts.user {
+        out.push_str(" user=\"")
+        btree.markup_escape(mut out, btree.user_text(n, look.names))
+        out.push_str("\"")
+    }
+    if opts.group {
+        out.push_str(" group=\"")
+        btree.markup_escape(mut out, btree.group_text(n, look.names))
+        out.push_str("\"")
+    }
+    if opts.size || opts.human || opts.si || opts.du {
+        out.push_str(" size=\"")
+        out.push_u64(n.size)
+        out.push_str("\"")
+    }
+    if opts.date {
+        out.push_str(" time=\"")
+        btree.markup_escape(mut out, btree.date_text(n, opts))
+        out.push_str("\"")
+    }
+    out.push_str(">")
+    let failed = n.error || n.over_limit > 0 || n.looped || n.missing
+    if failed {
+        out.push_str("<error>")
+        btree.markup_escape(mut out, btree.problem(n))
+        out.push_str("</error>")
+        if w > 0 {
+            if depth == 0 { out.push_str("\n") }
+            btree.pad_levels(mut out, depth + 1, w)
+        }
+        out.push_str("</")
+        out.push_str(btree.kind_name(n))
+        out.push_str(">")
+        return
+    }
+    if n.entries.is_empty() {
+        if w > 0 && depth == 0 {
+            out.push_str("\n")
+            btree.pad_levels(mut out, depth + 1, w)
+        }
+        out.push_str("</")
+        out.push_str(btree.kind_name(n))
+        out.push_str(">")
+        return
+    }
+    if w > 0 { out.push_str("\n") }
+    for i in 0..n.entries.len() {
+        btree.xml_node(mut out, n.entries[i], depth + 1, false, look, mut tally)
+        if w > 0 { out.push_str("\n") }
+    }
+    btree.pad_levels(mut out, depth + 1, w)
+    out.push_str("</")
+    out.push_str(btree.kind_name(n))
+    out.push_str(">")
+}
+
+/// The static HTML document head, up to and including `<body>`.
+fn html_head(mut out: std.bytes.Bytes, opts: btree.Options) {
+    out.push_str(btree.HTML_HEAD_A)
+    out.push_str(opts.charset_name.clone())
+    btree.push_html_text(mut out, btree.HTML_HEAD_B, opts)
+    out.push_str(opts.html_title.clone())
+    btree.push_html_text(mut out, btree.HTML_HEAD_C, opts)
+}
+
+/// Appends `text`, translating the copyright sign for non-UTF-8 charsets.
+fn push_html_text(mut out: std.bytes.Bytes, text: str, opts: btree.Options) {
+    let i = 0
+    while i < text.len() {
+        if i + 1 < text.len() && text.byte(i) == 0xc2 && text.byte(i + 1) == 0xa9 {
+            if opts.charset is .Ansi {
+                out.push_str("\x1b(0")
+                out.push_byte(0xa9)
+                out.push_str("\x1b(B")
+            } else if opts.charset is .Ascii || opts.charset is .Cp437 {
+                out.push_str("(c)")
+            } else {
+                out.push_byte(0xc2)
+                out.push_byte(0xa9)
+            }
+            i += 2
+            continue
+        }
+        out.push_byte(text.byte(i))
+        i += 1
+    }
+}
+
+/// One HTML line for `n` and the lines below it.
+fn html_node(mut out: std.bytes.Bytes, n: btree.Node, head: std.bytes.Bytes, indent: std.bytes.Bytes, depth: u64, root: bool, g: btree.Glyphs, look: btree.Look, mut tally: btree.Tally, parent_path: str) needs { std.sys.Clock } {
+    let opts = look.opts
+    if n.missing { tally.dirty = true } else { btree.count(mut tally, n, root, opts) }
+    btree.push_html_line(mut out, n, head, root, g, look, parent_path)
+    let count = n.entries.len()
+    if count == 0 {
+        return
+    }
+    let head_open = btree.html_head_glyph(g, indent, false, opts)
+    let head_last = btree.html_head_glyph(g, indent, true, opts)
+    let below_open = btree.html_below(g, indent, false, opts)
+    let below_last = btree.html_below(g, indent, true, opts)
+    for i in 0..count {
+        let last = i + 1 == count
+        btree.html_node(
+            mut out,
+            n.entries[i],
+            if last { head_last } else { head_open },
+            if last { below_last } else { below_open },
+            depth + 1,
+            false,
+            g,
+            look,
+            mut tally,
+            if opts.full_path { n.path.clone() } else { "" },
+        )
+    }
+}
+
+/// Appends one complete HTML line for `n`.
+fn push_html_line(mut out: std.bytes.Bytes, n: btree.Node, head: std.bytes.Bytes, root: bool, g: btree.Glyphs, look: btree.Look, parent_path: str) needs { std.sys.Clock } {
+    let opts = look.opts
+    let meta = btree.html_meta(n, root, look)
+    if opts.metafirst && meta.len() > 0 {
+        out.push_str(meta)
+        out.push_str("\t")
+        out.push_bytes(head.view_of())
+    } else {
+        if !opts.no_indent { out.push_str("\t") }
+        out.push_bytes(head.view_of())
+        out.push_str(meta)
+    }
+    out.push_str("<a")
+    if opts.color {
+        out.push_str(" class=\"")
+        out.push_str(btree.html_class(n))
+        out.push_str("\"")
+    }
+    if n.info.len() > 0 {
+        out.push_str(" title=\"")
+        btree.markup_escape(mut out, n.info)
+        out.push_str("\"")
+    }
+    if !opts.html_nolinks && !n.missing {
+        out.push_str(" href=\"")
+        btree.push_html_url(mut out, n, root, opts, parent_path)
+        out.push_str("\"")
+    }
+    out.push_str(">")
+    if opts.full_path && !root {
+        btree.markup_escape(mut out, n.path)
+    } else {
+        btree.markup_escape(mut out, n.name)
+    }
+    out.push_str("</a>")
+    if n.over_limit > 0 || n.error || n.looped || n.missing {
+        out.push_str("  [")
+        out.push_str(btree.problem(n))
+        out.push_str("]")
+    }
+    out.push_str("<br>\n")
+}
+
+/// The label an HTML anchor shows.
+fn html_label(n: btree.Node, root: bool, opts: btree.Options) -> str {
+    if opts.full_path && !root {
+        n.path.clone()
+    } else {
+        n.name.clone()
+    }
+}
+
+/// The `href` value for `n`, URL-encoded past the base.
+fn push_html_url(mut out: std.bytes.Bytes, n: btree.Node, root: bool, opts: btree.Options, parent_path: str) {
+    out.push_str(opts.html_base)
+    let rest = ""
+    if root {
+        rest.push(n.path)
+        if n.kind is .Dir {
+            rest.push("/")
+        }
+    } else if opts.full_path {
+        rest.push(parent_path)
+        rest.push("/")
+        rest.push(btree.html_label(n, false, opts))
+        if n.dir { rest.push("/") }
+    } else {
+        rest.push(n.path)
+        if n.dir { rest.push("/") }
+    }
+    btree.push_url_encoded(mut out, rest)
+}
+
+/// Appends `text` with the bytes tree's HTML writer leaves alone kept as they are.
+pub fn push_url_encoded(mut out: std.bytes.Bytes, text: str) {
+    let clean = true
+    let j = 0
+    while j < text.len() {
+        if !btree.url_safe(text.byte(j)) {
+            clean = false
+            break
+        }
+        j += 1
+    }
+    if clean {
+        out.push_str(text)
+        return
+    }
+    let i = 0
+    while i < text.len() {
+        let start = i
+        while i < text.len() && btree.url_safe(text.byte(i)) {
+            i += 1
+        }
+        if i > start {
+            out.push_str(text[start..i])
+        }
+        if i >= text.len() {
+            break
+        }
+        let c = text.byte(i)
+        if c < 0x80 {
+            out.push_str("%")
+            btree.push_hex(mut out, c, true)
+        } else {
+            out.push_str("%FFFFFF")
+            btree.push_hex(mut out, c, true)
+        }
+        i += 1
+    }
+}
+
+/// Whether tree's HTML writer copies `c` into a URL unchanged.
+fn url_safe(c: u8) -> bool {
+    if (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') {
+        return true
+    }
+    c == '%' || c == '-' || c == '.' || c == '/' || c == ' ' || c == '<' || c == '>' || c == '\\' || c == '"' || c == '^' || c == '_' || c == '`' || c == '{' || c == '|' || c == '}' || c == '~'
+}
+
+/// The `class` an HTML anchor takes from `n`'s kind.
+fn html_class(n: btree.Node) -> str {
+    let mode = n.mode
+    if n.kind is .Symlink {
+        if n.target_mode == 0 {
+            return "NORM".clone()
+        }
+        mode = n.target_mode
+    }
+    match mode & 0o170000 {
+        0o040000 => "DIR",
+        0o010000 => "FIFO",
+        0o020000 => "CHAR",
+        0o060000 => "BLOCK",
+        0o140000 => "SOCK",
+        0o120000 => "LINK",
+        _ => if (mode & 0o111) != 0 { "EXEC" } else { "NORM" },
+    }
+}
+
+/// The metadata cell of `n` with its spaces spelled as `&nbsp;`.
+fn html_meta(n: btree.Node, root: bool, look: btree.Look) -> str needs { std.sys.Clock } {
+    let cell = btree.meta_cell(n, root, look)
+    let s = ""
+    let i = 0
+    while i < cell.len() {
+        let c = cell.byte(i)
+        if c == ' ' {
+            s.push("&nbsp;")
+        } else {
+            s.push_byte(c)
+        }
+        i += 1
+    }
+    if s.len() > 0 {
+        s.push("&nbsp;&nbsp;")
+    }
+    s
+}
+
+/// The HTML connector before an entry, with its last space as `&nbsp;`.
+fn html_head_glyph(g: btree.Glyphs, indent: std.bytes.Bytes, last: bool, opts: btree.Options) -> std.bytes.Bytes {
+    let s = indent.clone()
+    if opts.no_indent || g.width == 0 {
+        return s
+    }
+    if g.charset is .Ansi {
+        s.push_str("\x1b(0")
+        s.push_str(if last { "m" } else { "t" })
+        for _ in 0..(g.width - 2) { s.push_str("q") }
+        s.push_str("\x1b(B&nbsp;")
+    } else if g.charset is .Cp437 {
+        s.push_byte(if last { 0xc0 } else { 0xc3 })
+        for _ in 0..(g.width - 2) { s.push_byte(0xc4) }
+        s.push_str("&nbsp;")
+    } else if g.charset is .Ascii {
+        s.push_str(if last { "`" } else { "|" })
+        for _ in 0..(g.width - 2) { s.push_str("-") }
+        s.push_str("&nbsp;")
+    } else {
+        s.push_str(if last { "└" } else { "├" })
+        for _ in 0..(g.width - 2) { s.push_str("─") }
+        s.push_str("&nbsp;")
+    }
+    s
+}
+
+/// The HTML prefix an entry's children hang from.
+fn html_below(g: btree.Glyphs, indent: std.bytes.Bytes, last: bool, opts: btree.Options) -> std.bytes.Bytes {
+    let s = indent.clone()
+    if opts.no_indent || g.width == 0 {
+        return s
+    }
+    if last {
+        for _ in 0..g.width { s.push_str("&nbsp;") }
+    } else if g.charset is .Ansi {
+        s.push_str("\x1b(0x")
+        for _ in 0..(g.width - 2) { s.push_str(" ") }
+        s.push_str("\x1b(B&nbsp;")
+    } else if g.charset is .Cp437 {
+        s.push_byte(0xb3)
+        for _ in 0..(g.width - 2) { s.push_str(" ") }
+        s.push_str("&nbsp;")
+    } else if g.charset is .Ascii {
+        s.push_str("|")
+        for _ in 0..(g.width - 2) { s.push_str(" ") }
+        s.push_str("&nbsp;")
+    } else {
+        s.push_str("│")
+        for _ in 0..(g.width - 2) { s.push_str("\u{a0}") }
+        s.push_str("&nbsp;")
+    }
+    s
+}
+
+const HTML_HEAD_A: str = "<!DOCTYPE html>\n<html>\n<head>\n <meta http-equiv=\"Content-Type\" content=\"text/html; charset="
+
+const HTML_HEAD_B: str = "\">\n <meta name=\"Author\" content=\"Made by 'tree'\">\n <meta name=\"GENERATOR\" content=\"tree v2.3.1 © 1996 - 2026 by Steve Baker, Thomas Moore, Francesc Rocher, Florian Sesser, Kyosuke Tokoro\">\n <title>"
+
+const HTML_HEAD_C: str = "</title>\n <style type=\"text/css\">\n  BODY { font-family : monospace, sans-serif;  color: black;}\n  P { font-family : monospace, sans-serif; color: black; margin:0px; padding: 0px;}\n  A:visited { text-decoration : none; margin : 0px; padding : 0px;}\n  A:link    { text-decoration : none; margin : 0px; padding : 0px;}\n  A:hover   { text-decoration: underline; background-color : yellow; margin : 0px; padding : 0px;}\n  A:active  { margin : 0px; padding : 0px;}\n  .VERSION { font-size: small; font-family : arial, sans-serif; }\n  .NORM  { color: black;  }\n  .FIFO  { color: purple; }\n  .CHAR  { color: yellow; }\n  .DIR   { color: blue;   }\n  .BLOCK { color: yellow; }\n  .LINK  { color: aqua;   }\n  .SOCK  { color: fuchsia;}\n  .EXEC  { color: green;  }\n </style>\n</head>\n<body>\n"
+
+const HTML_FOOTER: str = "\t<hr>\n\t<p class=\"VERSION\">\n\t\t tree v2.3.1 © 1996 - 2026 by Steve Baker and Thomas Moore <br>\n\t\t HTML output hacked and copyleft © 1998 by Francesc Rocher <br>\n\t\t JSON output hacked and copyleft © 2014 by Florian Sesser <br>\n\t\t Charsets / OS/2 support © 2001 by Kyosuke Tokoro\n\t</p>\n</body>\n</html>\n"
+

@@ -1,0 +1,7 @@
+Package {
+    name: "btree"
+    version: "0.2.0"
+    entry: "btree.main"
+    toolchain: "0.0.20"
+    ffi: .Some { value: Ffi { symbols: ["lstat"] } }
+}

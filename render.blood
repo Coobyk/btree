@@ -1,0 +1,494 @@
+namespace btree
+
+/// What a rendered listing is: its bytes and whether every directory opened.
+pub struct Listing {
+    text: std.bytes.Bytes
+    clean: bool
+}
+
+/// A listing of `text`, converted from a string the formats build.
+pub fn listing_of(text: str, clean: bool) -> btree.Listing {
+    btree.Listing { text: std.bytes.Bytes.from_vec(std.bytes.of_str(text)), clean: clean }
+}
+
+/// What one renderer needs besides the tree: the options, the name databases and the host.
+pub struct Look {
+    opts: btree.Options
+    names: btree.Names
+    authority: str
+    cwd: str = ""
+    intro_text: Option<str> = .None
+    outro_text: Option<str> = .None
+}
+
+/// The connector glyphs of one indentation level.
+@derive(Copy)
+pub struct Glyphs {
+    charset: btree.Charset
+    width: u64
+}
+
+/// The text width of one indentation level under `--compress` and `-i`.
+pub fn width_of(opts: btree.Options) -> u64 {
+    if opts.no_indent {
+        0
+    } else if opts.compress < 2 {
+        4
+    } else if opts.compress > 3 {
+        0
+    } else {
+        5 - opts.compress
+    }
+}
+
+/// The glyph set for `opts`.
+pub fn glyphs_of(opts: btree.Options) -> btree.Glyphs {
+    btree.Glyphs { charset: opts.charset, width: btree.width_of(opts) }
+}
+
+/// The connector before an entry: `last` picks the corner.
+pub fn head(g: btree.Glyphs, indent: std.bytes.Bytes, last: bool, opts: btree.Options) -> std.bytes.Bytes {
+    let s = std.bytes.Bytes.new()
+    if opts.no_indent || g.width == 0 {
+        return s
+    }
+    s.push_bytes(indent.view_of())
+    if g.charset is .Ansi {
+        s.push_str("\x1b(0")
+        s.push_str(if last { "m" } else { "t" })
+        for _ in 0..(g.width - 2) { s.push_str("q") }
+        s.push_str("\x1b(B ")
+    } else if g.charset is .Cp437 {
+        s.push_byte(if last { 0xc0 } else { 0xc3 })
+        for _ in 0..(g.width - 2) { s.push_byte(0xc4) }
+        s.push_str(" ")
+    } else if g.charset is .Ascii {
+        s.push_str(if last { "`" } else { "|" })
+        for _ in 0..(g.width - 2) { s.push_str("-") }
+        s.push_str(" ")
+    } else {
+        s.push_str(if last { "└" } else { "├" })
+        for _ in 0..(g.width - 2) { s.push_str("─") }
+        s.push_str(" ")
+    }
+    s
+}
+
+/// The prefix an entry's children hang from.
+pub fn below(g: btree.Glyphs, indent: std.bytes.Bytes, last: bool, opts: btree.Options) -> std.bytes.Bytes {
+    let s = std.bytes.Bytes.new()
+    if opts.no_indent || g.width == 0 {
+        return s
+    }
+    s.push_bytes(indent.view_of())
+    if last {
+        for _ in 0..g.width { s.push_str(" ") }
+    } else if g.charset is .Ansi {
+        s.push_str("\x1b(0x")
+        for _ in 0..(g.width - 2) { s.push_str(" ") }
+        s.push_str("\x1b(B ")
+    } else if g.charset is .Cp437 {
+        s.push_byte(0xb3)
+        for _ in 0..(g.width - 1) { s.push_str(" ") }
+    } else if g.charset is .Ascii {
+        s.push_str("|")
+        for _ in 0..(g.width - 1) { s.push_str(" ") }
+    } else {
+        s.push_str("│")
+        for _ in 0..(g.width - 2) { s.push_str("\u{a0}") }
+        s.push_str(" ")
+    }
+    s
+}
+
+/// Renders `roots` as text, one tree each, with the count line the options ask for.
+pub fn text(move roots: Vec<btree.Node>, look: btree.Look) -> btree.Listing needs { std.sys.Clock, std.sys.FsSys } {
+    let out = std.bytes.Bytes.new()
+    let tally = btree.Tally {}
+    let g = btree.glyphs_of(look.opts)
+    for root in move roots {
+        if root.missing {
+            btree.push_label(mut out, root, true, look)
+            out.push_str("  [error opening dir]")
+            out.push_str("\n")
+            tally.dirty = true
+            continue
+        }
+        if look.opts.du {
+            tally.bytes += root.size
+        }
+        let start = std.bytes.Bytes.new()
+        btree.show(move root, start, start.clone(), start.clone(), g, 0, true, look, mut out, mut tally)
+    }
+    if look.opts.report {
+        out.push_str("\n")
+        out.push_str(btree.report_line(tally, look.opts))
+    }
+    btree.Listing { text: out, clean: !tally.dirty }
+}
+
+/// Prints one entry, its markers, and the entries below it.
+pub fn show(move n: btree.Node, head: std.bytes.Bytes, indent: std.bytes.Bytes, info_indent: std.bytes.Bytes, g: btree.Glyphs, depth: u64, root: bool, look: btree.Look, mut out: std.bytes.Bytes, mut tally: btree.Tally) needs { std.sys.Clock, std.sys.FsSys } {
+    btree.count(mut tally, n, root, look.opts)
+    btree.push_line(mut out, n, head, root, look)
+    if n.looped {
+        out.push_str("  [recursive, not followed]")
+    }
+    if n.over_limit > 0 {
+        out.push_str("  [")
+        out.push_u64(n.over_limit)
+        out.push_str(" entries exceeds filelimit, not opening dir]")
+    } else if n.error {
+        out.push_str("  [error opening dir]")
+    }
+    out.push_str("\n")
+    if n.info.len() > 0 {
+        let rows = n.info.split("\n")
+        let meta_pad = 0
+        if look.opts.metafirst {
+            meta_pad = btree.meta_cell(n, root, look).len()
+        }
+        for i in 0..rows.len() {
+            for _ in 0..meta_pad { out.push_str(" ") }
+            out.push_bytes(info_indent.view_of())
+            out.push_str(" ")
+            if g.charset is .Utf8 {
+                if rows.len() == 1 {
+                    out.push_str("{")
+                } else if i == 0 {
+                    out.push_str("⎧")
+                } else if i + 1 == rows.len() {
+                    out.push_str("⎩")
+                } else {
+                    out.push_str("⎨")
+                }
+            } else {
+                out.push_str("[")
+            }
+            out.push_str(" ")
+            out.push_str(rows[i])
+            out.push_str("\n")
+        }
+    }
+    if n.entries.is_empty() {
+        return
+    }
+    if look.opts.condense {
+        for i in 0..n.entries.len() {
+            btree.fold(mut n.entries[i])
+        }
+    }
+    let count = n.entries.len()
+    let seen = 0
+    let head_open = btree.head(g, indent, false, look.opts)
+    let head_last = btree.head(g, indent, true, look.opts)
+    let below_open = btree.below(g, indent, false, look.opts)
+    let below_last = btree.below(g, indent, true, look.opts)
+    let info_on = look.opts.info || look.opts.infofile is .Some(_)
+    let info_open = if info_on {
+        let info_opts = look.opts.clone()
+        info_opts.no_indent = false
+        btree.below(btree.glyphs_of(info_opts), info_indent, false, info_opts)
+    } else {
+        info_indent
+    }
+    let info_last = if info_on {
+        let info_opts = look.opts.clone()
+        info_opts.no_indent = false
+        btree.below(btree.glyphs_of(info_opts), info_indent, true, info_opts)
+    } else {
+        info_indent
+    }
+    for child in move n.entries {
+        let last = seen + 1 == count
+        let child_info = if !info_on {
+            info_indent
+        } else if last {
+            info_last
+        } else {
+            info_open
+        }
+        btree.show(
+            move child,
+            if last { head_last } else { head_open },
+            if last { below_last } else { below_open },
+            child_info,
+            g,
+            depth + 1,
+            false,
+            look,
+            mut out,
+            mut tally,
+        )
+        seen += 1
+    }
+}
+
+/// Folds a run of single-directory children into one `a/b/c` name, for `--condense`.
+pub fn fold(mut n: btree.Node) {
+    while n.dir && n.entries.len() == 1 && n.entries[0].dir {
+        let only = try {
+            n.entries.pop()?
+        } catch {
+            std.NotFound { .. } => return,
+        }
+        n.name.push("/")
+        n.name.push(only.name)
+        n.path = only.path.clone()
+        n.entries = only.entries
+        n.folded += 1 + only.folded
+    }
+}
+
+/// Adds one printed entry to `tally`; a root that shows nothing is not counted.
+pub fn count(mut tally: btree.Tally, n: btree.Node, root: bool, opts: btree.Options) {
+    if n.missing || (n.error && n.dir) {
+        tally.dirty = true
+    }
+    if root && n.dir && n.entries.is_empty() && !n.error && n.over_limit == 0 && !n.looped {
+        return
+    }
+    if n.dir {
+        tally.dirs += 1 + n.folded
+    } else if !opts.dirs_only {
+        tally.files += 1
+    }
+}
+
+/// Appends one whole line's front: connectors, metadata cells and the name.
+pub fn push_line(mut out: std.bytes.Bytes, n: btree.Node, head: std.bytes.Bytes, root: bool, look: btree.Look) needs { std.sys.Clock, std.sys.FsSys } {
+    if look.opts.metafirst {
+        btree.push_meta_cell(mut out, n, root, look)
+        out.push_bytes(head.view_of())
+    } else {
+        out.push_bytes(head.view_of())
+        btree.push_meta_cell(mut out, n, root, look)
+    }
+    btree.push_label(mut out, n, root, look)
+}
+
+/// Appends `n`'s `[perm user group size date]  ` cell straight to the output.
+pub fn push_meta_cell(mut out: std.bytes.Bytes, n: btree.Node, root: bool, look: btree.Look) needs { std.sys.Clock } {
+    let opts = look.opts
+    if !(opts.inodes || opts.device || opts.perm || opts.user || opts.group || opts.size || opts.human || opts.si || opts.du || opts.date || opts.selinux) {
+        return
+    }
+    out.push_str("[")
+    let any = false
+    if opts.inodes {
+        btree.push_field(mut out, mut any, btree.pad_left(btree.byte_text(n.inode), 7))
+    }
+    if opts.device {
+        btree.push_field(mut out, mut any, btree.pad_left(btree.byte_text(n.dev), 3))
+    }
+    if opts.perm {
+        btree.push_field(mut out, mut any, btree.perm_text(n, opts))
+    }
+    if opts.user {
+        btree.push_field(mut out, mut any, btree.user_text(n, look.names))
+    }
+    if opts.group {
+        btree.push_field(mut out, mut any, btree.group_text(n, look.names))
+    }
+    if opts.size || opts.human || opts.si || opts.du {
+        let width: u64 = if opts.human || opts.si { 4 } else { 11 }
+        btree.push_field(mut out, mut any, btree.pad_left(btree.size_text(n.size, opts), width))
+    }
+    if opts.date {
+        btree.push_field(mut out, mut any, btree.date_text(n, opts))
+    }
+    if opts.selinux {
+        btree.push_field(mut out, mut any, if root { "(null)" } else { "" })
+    }
+    out.push_str("]  ")
+}
+
+/// Adds one field to a cell, after a space when it is not the first.
+priv fn push_field(mut out: std.bytes.Bytes, mut any: bool, field: str) {
+    if any { out.push_str(" ") }
+    out.push_str(field)
+    any = true
+}
+
+/// Appends the styled, escaped, classified name (and link target) of `n`.
+pub fn push_label(mut out: std.bytes.Bytes, n: btree.Node, root: bool, look: btree.Look) needs { std.sys.Clock, std.sys.FsSys } {
+    let opts = look.opts
+    let url = if opts.hyperlink { btree.url_of(n, root, look) } else { "" }
+    let style = btree.style_of(n, opts)
+    if style.len() > 0 { out.push_str(style) }
+    if opts.hyperlink { out.push_str(btree.osc8(url)) }
+    if opts.full_path && !root {
+        btree.push_quoted(mut out, n.path, opts)
+    } else {
+        btree.push_quoted(mut out, n.name, opts)
+    }
+    if opts.hyperlink { out.push_str(btree.osc8_end()) }
+    if style.len() > 0 { out.push_str(STYLE_RESET) }
+    if opts.classify { out.push_str(btree.class_text(n)) }
+    if n.kind is .Symlink && n.target.len() > 0 && !root {
+        out.push_str(" -> ")
+        let tint = btree.target_style(n, opts)
+        if tint.len() > 0 { out.push_str(tint) }
+        if opts.hyperlink { out.push_str(btree.osc8(url)) }
+        btree.push_quoted(mut out, n.target, opts)
+        if opts.hyperlink { out.push_str(btree.osc8_end()) }
+        if tint.len() > 0 { out.push_str(STYLE_RESET) }
+        if opts.classify && n.target_dir { out.push_str("/") }
+    }
+}
+
+/// The style that paints a link's target text.
+fn target_style(n: btree.Node, opts: btree.Options) -> str {
+    if !opts.color {
+        return ""
+    }
+    if n.target_dir {
+        STYLE_DIR
+    } else {
+        STYLE_PLAIN
+    }
+}
+
+/// `label` with `-Q` quotes around it.
+priv fn push_quoted(mut out: std.bytes.Bytes, label: str, opts: btree.Options) {
+    if opts.quoted { out.push_str("\"") }
+    btree.push_escaped(mut out, label, opts.escape)
+    if opts.quoted { out.push_str("\"") }
+}
+
+/// The name `n` prints: its own, or its whole path under `-f`.
+fn label_of(n: btree.Node, root: bool, opts: btree.Options) -> str {
+    if opts.full_path && !root {
+        n.path.clone()
+    } else {
+        n.name.clone()
+    }
+}
+
+/// The OSC 8 hyperlink target for `n`, as `--hyperlink` writes it.
+fn url_of(n: btree.Node, root: bool, look: btree.Look) -> str needs { std.sys.FsSys } {
+    if !look.opts.hyperlink {
+        return ""
+    }
+    let out = std.bytes.Bytes.new()
+    if look.opts.scheme.ends_with("://") {
+        out.push_str(look.opts.scheme.clone())
+    } else {
+        out.push_str("file://")
+    }
+    out.push_str(look.authority.clone())
+    out.push_str(":")
+    let tail = btree.absolute(n.path, look.cwd)
+    if root && n.kind is .Dir {
+        tail.push("/")
+    }
+    btree.push_url_encoded(mut out, tail)
+    out.to_str() ?? ""
+}
+
+/// `path` made absolute against the working directory, without resolving its links.
+pub fn absolute(path: str, cached: str) -> str needs { std.sys.FsSys } {
+    if path.starts_with("/") {
+        return path.clone()
+    }
+    let base = if cached.len() > 0 { cached.clone() } else { try { std.sys.cwd()? } catch { std.sys.IoError { .. } => "/".clone() } }
+    let full = base.clone()
+    if !full.ends_with("/") {
+        full.push("/")
+    }
+    full.push(path)
+    full
+}
+
+/// Opens a `--hyperlink` sequence for `url`.
+pub fn osc8(url: str) -> str {
+    let s = "\x1b]8;;"
+    s.push(url)
+    s.push("\x1b\\")
+    s
+}
+
+/// Closes a `--hyperlink` sequence.
+pub fn osc8_end() -> str {
+    "\x1b]8;;\x1b\\"
+}
+
+/// The cell columns of `n`, as `[perm user group size date]  `.
+pub fn meta_cell(n: btree.Node, root: bool, look: btree.Look) -> str needs { std.sys.Clock } {
+    let opts = look.opts
+    if !(opts.inodes || opts.device || opts.perm || opts.user || opts.group || opts.size || opts.human || opts.si || opts.du || opts.date || opts.selinux) {
+        return ""
+    }
+    let body = ""
+    let any = false
+    if opts.inodes {
+        btree.join_cell(mut body, mut any, btree.pad_left(btree.byte_text(n.inode), 7))
+    }
+    if opts.device {
+        btree.join_cell(mut body, mut any, btree.pad_left(btree.byte_text(n.dev), 3))
+    }
+    if opts.perm {
+        btree.join_cell(mut body, mut any, btree.perm_text(n, opts))
+    }
+    if opts.user {
+        btree.join_cell(mut body, mut any, btree.user_text(n, look.names))
+    }
+    if opts.group {
+        btree.join_cell(mut body, mut any, btree.group_text(n, look.names))
+    }
+    if opts.size || opts.human || opts.si || opts.du {
+        let width: u64 = if opts.human || opts.si { 4 } else { 11 }
+        btree.join_cell(mut body, mut any, btree.pad_left(btree.size_text(n.size, opts), width))
+    }
+    if opts.date {
+        btree.join_cell(mut body, mut any, btree.date_text(n, opts))
+    }
+    if opts.selinux {
+        btree.join_cell(mut body, mut any, if root { "(null)" } else { "" })
+    }
+    if !any {
+        return ""
+    }
+    let s = "["
+    s.push(body)
+    s.push("]  ")
+    s
+}
+
+/// Adds one field to the shared bracket, after a space when it is not the first.
+priv fn join_cell(mut body: str, mut any: bool, field: str) {
+    if any {
+        body.push(" ")
+    }
+    body.push(field)
+    any = true
+}
+
+/// `text` right-aligned in at least `width` columns.
+pub fn pad_left(text: str, width: u64) -> str {
+    let s = ""
+    if width > text.len() {
+        for _ in 0..(width - text.len()) { s.push(" ") }
+    }
+    s.push(text)
+    s
+}
+
+/// The closing count line, including `--du`'s byte total.
+pub fn report_line(t: btree.Tally, opts: btree.Options) -> str needs { std.sys.Clock } {
+    let s = ""
+    if opts.du {
+        let width: u64 = if opts.human || opts.si { 5 } else { 12 }
+        s.push(btree.pad_left(btree.size_text(t.bytes, opts), width))
+        s.push(if opts.human || opts.si { " used in " } else { " bytes used in " })
+    }
+    s.push_u64(t.dirs)
+    s.push(if t.dirs == 1 { " directory" } else { " directories" })
+    if !opts.dirs_only {
+        s.push(", ")
+        s.push_u64(t.files)
+        s.push(if t.files == 1 { " file" } else { " files" })
+    }
+    s.push("\n")
+    s
+}

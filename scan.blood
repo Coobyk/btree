@@ -1,0 +1,855 @@
+namespace btree
+
+/// The state one scan keeps: the options, the name databases, and gitignore rules per directory.
+pub struct Context {
+    opts: btree.Options
+    names: btree.Names
+    git: Map<str, Vec<btree.Rule>>
+    infos: Map<str, Vec<btree.InfoRule>>
+    root_dev: u64 = 0
+}
+
+/// Reads the entry `name` at `path` and, when it is a directory to enter, what it holds.
+pub fn scan(mut ctx: btree.Context, path: str, name: str) -> btree.Node needs { std.sys.FsSys, std.sys.Fs } {
+    let visited: Vec<btree.Id> = []
+    let node = btree.meta(path, name)
+    ctx.root_dev = node.dev
+    btree.enter(mut node, mut ctx, 0, mut visited, false)
+    if !node.missing && !node.dir {
+        node.error = true
+    }
+    node
+}
+
+/// One entry of a scan, with the entries below it when the options enter it.
+pub fn scan_at(mut ctx: btree.Context, path: str, name: str, depth: u64, mut visited: Vec<btree.Id>, open: bool) -> btree.Node needs { std.sys.FsSys, std.sys.Fs } {
+    let node = btree.meta(path, name)
+    btree.enter(mut node, mut ctx, depth, mut visited, open)
+    if depth == 0 && !node.missing && !node.dir {
+        node.error = true
+    }
+    node
+}
+
+/// The metadata of one entry, before any decision to enter it.
+pub fn meta(path: str, name: str) -> btree.Node needs { std.sys.FsSys, std.sys.Fs } {
+    btree.meta_owned(path.clone(), name.clone())
+}
+
+/// `meta` for a caller that hands over its strings.
+fn meta_owned(move path: str, move name: str) -> btree.Node needs { std.sys.FsSys, std.sys.Fs } {
+    let n = btree.Node { name: name, path: path, kind: .Other }
+    if btree.lstat_at(n.path) is .Some(st) {
+        btree.absorb(mut n, st)
+    } else {
+        n.missing = true
+    }
+    n
+}
+
+/// Copies a `CStat` into `n` and works out what its link, if any, points at.
+priv fn absorb(mut n: btree.Node, st: std.sys.CStat) needs { std.sys.Fs, std.sys.FsSys } {
+    n.mode = std.sys.stat_mode(st)
+    n.size = btree.size_of(std.sys.stat_size(st))
+    n.mtime = btree.stamp(std.sys.stat_mtime(st))
+    n.ctime = btree.stamp(std.sys.stat_ctime(st))
+    n.mtime_sec = btree.seconds(n.mtime)
+    n.ctime_sec = btree.seconds(n.ctime)
+    n.inode = std.sys.stat_ino(st)
+    n.dev = std.sys.stat_dev(st)
+    n.uid = std.sys.stat_uid(st)
+    n.gid = std.sys.stat_gid(st)
+    n.kind = btree.kind_of(n.mode)
+    n.dir = btree.is_dir_mode(n.mode)
+    if n.kind is .Symlink {
+        n.target = std.sys.Fs.read_link(n.path) ?? ""
+        if btree.target_stat(n.path) is .Some(t) {
+            n.target_dir = t.kind is .Dir
+            n.target_mode = t.mode | btree.kind_bits(t.kind)
+            n.dir = n.target_dir
+            n.real_dev = t.dev
+            n.real_ino = t.inode
+        } else {
+            n.broken = true
+        }
+    }
+}
+
+/// Lists `n` and, when it is a directory worth entering, fills in what it holds.
+priv fn enter(mut n: btree.Node, mut ctx: btree.Context, depth: u64, mut visited: Vec<btree.Id>, open: bool) needs { std.sys.FsSys, std.sys.Fs } {
+    if n.missing {
+        return
+    }
+    let opts = ctx.opts
+    let limit = opts.depth ?? std.u64.MAX
+    let link = n.kind is .Symlink
+    if link && !opts.follow && depth > 0 {
+        return
+    }
+    if !n.dir || depth >= limit {
+        return
+    }
+    if opts.one_fs && depth > 0 && n.dev != ctx.root_dev {
+        return
+    }
+    let track_visits = opts.follow
+    let id = btree.id_of(n)
+    if link && track_visits && visited.contains(id) {
+        n.looped = true
+        return
+    }
+    let raw = try {
+        std.sys.Fs.list(n.path)?
+    } catch {
+        std.sys.IoError { .. } => {
+            n.error = true
+            return
+        }
+    }
+    if opts.filelimit is .Some(cap) && cap > 0 && !(opts.dirs_only || opts.exclude is .Some(_) || opts.pattern is .Some(_) || opts.gitignore || opts.gitfile is .Some(_) || open) {
+        let count: u64 = 0
+        for i in 0..raw.len() {
+            if opts.all || !raw[i].name.starts_with(".") {
+                count += 1
+            }
+        }
+        if count > cap {
+            n.over_limit = count
+            n.error = false
+            return
+        }
+    }
+    let rules: Vec<btree.Rule> = if opts.gitignore || opts.gitfile is .Some(_) { btree.rules_for(mut ctx, n.path) } else { [] }
+    let infos: Vec<btree.InfoRule> = if opts.info || opts.infofile is .Some(_) { btree.info_for(mut ctx, n.path) } else { [] }
+    let filtering = opts.dirs_only || opts.exclude is .Some(_) || opts.pattern is .Some(_) || rules.len() > 0 || open
+    let sized_sort = match opts.sort {
+        .Size => true,
+        .Mtime => true,
+        .Ctime => true,
+        _ => false,
+    }
+    let lite = !sized_sort && !opts.follow && !opts.one_fs && !(opts.perm || opts.user || opts.group || opts.size || opts.human || opts.si || opts.du || opts.date || opts.inodes || opts.device || opts.acl || opts.selinux || opts.classify || opts.color)
+    let kids: Vec<btree.Node> = []
+    for item in raw {
+        let name = item.name
+        if !opts.all && name.starts_with(".") {
+            continue
+        }
+        if opts.dirs_only && item.kind is .File {
+            continue
+        }
+        let hit = if opts.pattern is .Some(_) { btree.pattern_hit(opts, name) } else { false }
+        if opts.pattern is .Some(_) && item.kind is .File && !hit {
+            continue
+        }
+        let child_path = std.path.join(n.path, name)
+        let kid = if lite { btree.lite_meta(child_path, name.clone(), item.kind) } else { btree.meta_owned(child_path, name.clone()) }
+        if filtering && btree.filtered(mut ctx, kid, rules, open, hit) {
+            continue
+        }
+        let wide = open || (opts.match_dirs && hit && kid.kind is .Dir)
+        btree.enter(mut kid, mut ctx, depth + 1, mut visited, wide)
+        kid.info = btree.info_lookup(infos, kid.name)
+        kids.push(move kid)
+    }
+    if opts.filelimit is .Some(cap) && cap > 0 && kids.len() > cap {
+        n.over_limit = kids.len()
+        n.error = false
+        return
+    }
+    if track_visits {
+        visited.push(id)
+    }
+    btree.sort_kids(mut kids, opts)
+    n.entries = kids
+    if opts.prune {
+        btree.prune_children(mut n)
+    }
+}
+
+/// Identity of the directory a node would walk: its own, or the one its link names.
+pub fn id_of(n: btree.Node) -> btree.Id {
+    if n.kind is .Symlink {
+        btree.Id { dev: n.real_dev, ino: n.real_ino }
+    } else {
+        btree.Id { dev: n.dev, ino: n.inode }
+    }
+}
+
+/// Whether `probe` is hidden by `-d`, `-P`, `-I` or the gitignore rules.
+priv fn filtered(mut ctx: btree.Context, probe: btree.Node, rules: Vec<btree.Rule>, open: bool, hit: bool) -> bool {
+    let opts = ctx.opts
+    if opts.dirs_only && !probe.dir {
+        return true
+    }
+    if open {
+        return btree.ignored(rules, probe.name, probe.dir)
+    }
+    if opts.exclude is .Some(pat) && btree.matched(pat, probe.name, opts.ignore_case) {
+        return true
+    }
+    if opts.pattern is .Some(_) && !(probe.kind is .Dir) && !hit {
+        return true
+    }
+    btree.ignored(rules, probe.name, probe.dir)
+}
+
+/// Whether `path` is itself a directory, not a link that names one.
+fn is_real_dir(path: str) -> bool needs { std.sys.FsSys } {
+    if btree.lstat_at(path) is .Some(st) {
+        btree.is_dir_mode(std.sys.stat_mode(st))
+    } else {
+        false
+    }
+}
+
+/// Whether `name` matches the `-P` pattern, if one was given.
+pub fn pattern_hit(opts: btree.Options, name: str) -> bool {
+    if opts.pattern is .Some(pat) {
+        btree.matched(pat, name, opts.ignore_case)
+    } else {
+        false
+    }
+}
+
+/// The gitignore rules that apply inside `dir`: inherited ones plus its own.
+pub fn rules_for(mut ctx: btree.Context, dir: str) -> Vec<btree.Rule> needs { std.sys.Fs } {
+    if !ctx.opts.gitignore && ctx.opts.gitfile is .None {
+        return []
+    }
+    if ctx.git.lookup(dir) is .Some(found) {
+        return found.clone()
+    }
+    let rules: Vec<btree.Rule> = []
+    let use_ign = ctx.opts.gitignore || ctx.opts.gitfile is .Some(_)
+    if ctx.opts.gitfile is .Some(file) {
+        let base: Vec<btree.Rule> = []
+        if ctx.git.lookup("\x00gitfile") is .Some(found) {
+            for rule in found {
+                base.push(rule.clone())
+            }
+        } else {
+            for rule in btree.gitfile_rules(file) {
+                base.push(rule.clone())
+            }
+            ctx.git.insert("\x00gitfile".clone(), base.clone())
+        }
+        for rule in base {
+            rules.push(rule.clone())
+        }
+    }
+    if use_ign && dir != "." && dir != "/" {
+        let parent = try { std.path.parent(dir)? } catch { std.NotFound { .. } => "" }
+        if parent.len() > 0 && parent != dir {
+            for rule in btree.rules_for(mut ctx, parent) {
+                rules.push(rule.clone())
+            }
+        }
+    }
+    if use_ign {
+        let file = std.path.join(dir, ".gitignore")
+        if btree.read_text_at(file) is .Some(text) {
+            btree.push_rules(mut rules, text)
+        }
+    }
+    ctx.git.insert(dir.clone(), rules.clone())
+    rules
+}
+
+/// The `--gitfile` rules, read once for the whole run.
+pub fn gitfile_rules(path: str) -> Vec<btree.Rule> needs { std.sys.Fs } {
+    let rules: Vec<btree.Rule> = []
+    if btree.read_text_at(path) is .Some(text) {
+        btree.push_rules(mut rules, text)
+    }
+    rules
+}
+
+/// Reads a file as text, or `.None` when it cannot be read.
+pub fn read_text_at(path: str) -> Option<str> needs { std.sys.Fs } {
+    let text = try {
+        std.sys.Fs.read_text(path)?
+    } catch {
+        std.sys.IoError { .. } => return .None,
+        std.Malformed { .. } => return .None,
+    }
+    .Some(text)
+}
+
+/// Appends the rules one gitignore file states.
+pub fn push_rules(mut rules: Vec<btree.Rule>, text: str) {
+    for line in text.lines() {
+        let rule = btree.parse_rule(line)
+        if rule.pattern.len() > 0 {
+            rules.push(move rule)
+        }
+    }
+}
+
+/// One gitignore line as a rule; an empty pattern means the line said nothing.
+pub fn parse_rule(line: str) -> btree.Rule {
+    let text = btree.trim_rule(line)
+    if text.len() == 0 || text.starts_with("#") {
+        return btree.Rule { pattern: "" }
+    }
+    let negate = text.starts_with("!")
+    let body = ""
+    if negate {
+        body.push(text[1..])
+    } else {
+        body.push(text)
+    }
+    if body.len() == 0 {
+        return btree.Rule { pattern: "" }
+    }
+    let dir_only = body.ends_with("/")
+    let stem = ""
+    if dir_only {
+        stem.push(body[0..body.len() - 1])
+    } else {
+        stem.push(body)
+    }
+    let anchored = stem.starts_with("/")
+    let pattern = ""
+    if anchored {
+        pattern.push(stem[1..])
+    } else {
+        pattern.push(stem)
+    }
+    btree.Rule { pattern: pattern, negate: negate, dir_only: dir_only, anchored: anchored }
+}
+
+/// `line` without surrounding blanks; a trailing `\` keeps a space.
+priv fn trim_rule(line: str) -> str {
+    let text = ""
+    text.push(line.trim())
+    if text.ends_with("\\ ") {
+        return text
+    }
+    let out = ""
+    out.push(text.trim_end())
+    out
+}
+
+/// Whether the last rule that names `name` ignores it.
+pub fn ignored(rules: Vec<btree.Rule>, name: str, dir: bool) -> bool {
+    let i = rules.len()
+    while i > 0 {
+        i -= 1
+        let rule = rules[i]
+        if rule.dir_only && !dir {
+            continue
+        }
+        if btree.glob(rule.pattern, name, false) {
+            return !rule.negate
+        }
+        if btree.has_ascii_letter(rule.pattern) || btree.has_ascii_letter(name) {
+            if btree.glob(rule.pattern, name, true) {
+                return !rule.negate
+            }
+        }
+    }
+    false
+}
+
+/// Sorts one directory's entries in the order the options ask for.
+pub fn sort_kids(mut kids: Vec<btree.Node>, opts: btree.Options) {
+    let kind: u64 = match opts.sort {
+        .None => 0,
+        .Name => 1,
+        _ => 2,
+    }
+    let plain = !opts.dirs_first && !opts.files_first
+    if plain && kind == 0 {
+        return
+    }
+    if plain && kind == 1 && !opts.reverse {
+        return
+    }
+    if plain && kind == 1 && opts.reverse {
+        kids.sort_by { a, b => b.name.cmp(a.name) }
+        return
+    }
+    kids.sort_by { a, b => btree.order(a, b, opts) }
+}
+
+/// How two entries of one directory sort.
+pub fn order(a: btree.Node, b: btree.Node, opts: btree.Options) -> Ordering {
+    let by_kind = if a.dir != b.dir {
+        if opts.dirs_first {
+            if a.dir { Ordering.Less } else { Ordering.Greater }
+        } else if opts.files_first {
+            if a.dir { Ordering.Greater } else { Ordering.Less }
+        } else {
+            Ordering.Equal
+        }
+    } else {
+        Ordering.Equal
+    }
+    if by_kind != Ordering.Equal {
+        return if opts.reverse { by_kind.reverse() } else { by_kind }
+    }
+    if opts.sort is .None {
+        return Ordering.Equal
+    }
+    let base = match opts.sort {
+        .Version => btree.vercmp(a.name, b.name),
+        .Size => btree.weigh_order(b.size, a.size),
+        .Mtime => btree.weigh_order(a.mtime_sec, b.mtime_sec),
+        .Ctime => btree.weigh_order(a.ctime_sec, b.ctime_sec),
+        _ => a.name.cmp(b.name),
+    }
+    if base != Ordering.Equal {
+        return if opts.reverse { base.reverse() } else { base }
+    }
+    if opts.sort is .Name {
+        return Ordering.Equal
+    }
+    let tie = a.name.cmp(b.name)
+    if opts.reverse { tie.reverse() } else { tie }
+}
+
+/// Ordering by byte count.
+priv fn weigh_order(a: u64, b: u64) -> Ordering {
+    if a < b {
+        Ordering.Less
+    } else if a > b {
+        Ordering.Greater
+    } else {
+        Ordering.Equal
+    }
+}
+
+/// Ordering by modification time, to the second the way `tree` compares it.
+priv fn time_order(a: std.time.Timestamp, b: std.time.Timestamp) -> Ordering {
+    btree.weigh_order(btree.seconds(a), btree.seconds(b))
+}
+
+/// `t` in whole seconds, so entries made in one second keep name order.
+pub fn seconds(t: std.time.Timestamp) -> u64 {
+    if t.ns <= 0 { 0 } else { t.ns.to_u64() / 1_000_000_000 }
+}
+
+/// Adds up `--du` sizes below `n` and stores the total on it.
+pub fn weigh(mut n: btree.Node, opts: btree.Options) -> u64 {
+    if !opts.du {
+        return n.size
+    }
+    let total = n.size
+    for i in 0..n.entries.len() {
+        let below = btree.weigh(mut n.entries[i], opts)
+        total += below
+    }
+    n.size = total
+    total
+}
+
+/// Drops the directories that hold nothing, for `--prune`.
+pub fn prune_children(mut n: btree.Node) {
+    n.entries.retain { c => !btree.is_prunable(c) }
+}
+
+/// Whether `c` is a directory that shows nothing and so disappears under `--prune`.
+priv fn is_prunable(c: btree.Node) -> bool {
+    c.dir && c.entries.is_empty() && !c.error && !c.missing && c.over_limit == 0 && !c.looped
+}
+
+/// Compares `a` and `b` the way `tree -v` does: digit runs by value, zeros first.
+pub fn vercmp(a: str, b: str) -> Ordering {
+    let i = 0
+    let j = 0
+    while i < a.len() && j < b.len() {
+        let ca = a.byte(i)
+        let cb = b.byte(j)
+        if btree.digit(ca) && btree.digit(cb) {
+            let za = btree.zero_run(a, i)
+            let zb = btree.zero_run(b, j)
+            let ia = i + za
+            let ib = j + zb
+            let ea = btree.digit_run(a, ia)
+            let eb = btree.digit_run(b, ib)
+            let la = ea - ia
+            let lb = eb - ib
+            if la != lb {
+                return btree.weigh_order(la, lb)
+            }
+            if za != zb {
+                return btree.weigh_order(zb, za)
+            }
+            while ia < ea {
+                if a.byte(ia) != b.byte(ib) {
+                    return btree.weigh_order(a.byte(ia).to_u64(), b.byte(ib).to_u64())
+                }
+                ia += 1
+                ib += 1
+            }
+            i = ea
+            j = eb
+            continue
+        }
+        if ca != cb {
+            return btree.weigh_order(ca.to_u64(), cb.to_u64())
+        }
+        i += 1
+        j += 1
+    }
+    btree.weigh_order(a.len(), b.len())
+}
+
+/// Whether `c` is an ASCII digit.
+pub fn digit(c: u8) -> bool {
+    c >= '0' && c <= '9'
+}
+
+/// How many `0` bytes start at `at` in `s`.
+priv fn zero_run(s: str, at: u64) -> u64 {
+    let i = at
+    while i < s.len() && s.byte(i) == '0' {
+        i += 1
+    }
+    i - at
+}
+
+/// Where the run of digits starting at `at` in `s` ends.
+priv fn digit_run(s: str, at: u64) -> u64 {
+    let i = at
+    while i < s.len() && btree.digit(s.byte(i)) {
+        i += 1
+    }
+    i
+}
+
+/// One line of a `--fromtabfile`, with the tab depth it was indented to.
+struct TabLine {
+    name: str
+    depth: u64
+    link_target: str = ""
+}
+
+/// Builds the virtual tree a `--fromfile` or `--fromtabfile` input describes.
+pub fn load_virtual(mut ctx: btree.Context, file: str) -> btree.Node needs { std.sys.FsSys, std.sys.Fs, std.sys.Stdio } {
+    let root = btree.meta(file, file.clone())
+    root.dir = true
+    root.size = 0
+    if root.missing {
+        return root
+    }
+    let text = btree.virtual_input(file)
+    btree.fill_virtual(mut root, text, ctx.opts)
+    root
+}
+
+/// Builds the virtual tree standard input describes, rooted at the current directory.
+pub fn load_virtual_stdin(mut ctx: btree.Context) -> btree.Node needs { std.sys.FsSys, std.sys.Fs, std.sys.Stdio } {
+    let root = btree.meta(".", ".")
+    root.dir = true
+    root.size = 0
+    let text = btree.stdin_text()
+    btree.fill_virtual(mut root, text, ctx.opts)
+    root
+}
+
+/// Fills `root` from text in whichever virtual format the options ask for.
+fn fill_virtual(mut root: btree.Node, text: str, opts: btree.Options) {
+    if opts.fromtabfile {
+        btree.fill_tab(mut root, text, opts)
+    } else {
+        btree.fill_paths(mut root, text, opts)
+    }
+    btree.sort_tree(mut root, opts)
+}
+
+/// The text of a virtual input file.
+fn virtual_input(file: str) -> str needs { std.sys.Fs } {
+    btree.read_text_at(file) ?? ""
+}
+
+/// Everything standard input holds.
+fn stdin_text() -> str needs { std.sys.Stdio } {
+    let b = std.bytes.Bytes.new()
+    let _ = try {
+        while std.sys.Stdio.read_in(mut b)? > 0 {}
+    } catch {
+        std.sys.IoError { .. } => {}
+    }
+    b.to_str() ?? ""
+}
+
+/// Sorts every directory below `n` in the order the options ask for.
+pub fn sort_tree(mut n: btree.Node, opts: btree.Options) {
+    if !n.dir {
+        return
+    }
+    for i in 0..n.entries.len() {
+        btree.sort_tree(mut n.entries[i], opts)
+    }
+    let none = match opts.sort {
+        .None => !opts.dirs_first && !opts.files_first,
+        _ => false,
+    }
+    if none {
+        return
+    }
+    n.entries.sort_by { a, b => btree.order(a, b, opts) }
+}
+
+/// Fills `root` with the paths one-per-line text names.
+fn fill_paths(mut root: btree.Node, text: str, opts: btree.Options) {
+    for raw in text.lines() {
+        let line = raw.trim()
+        if line.len() == 0 {
+            continue
+        }
+        let clean = ""
+        if line.starts_with("/") {
+            clean.push(line[1..])
+        } else {
+            clean.push(line)
+        }
+        let parts = clean.split("/")
+        btree.insert_path(mut root, parts, 0, opts)
+    }
+}
+
+/// Inserts the path components of `parts` from `at` on below `n`.
+fn insert_path(mut n: btree.Node, parts: Vec<str>, at: u64, opts: btree.Options) {
+    if at >= parts.len() {
+        return
+    }
+    let part = parts[at]
+    if part.len() == 0 {
+        return
+    }
+    let last = at + 1 == parts.len()
+    let at_idx = btree.child_index(n, part)
+    let idx = match at_idx {
+        .Some(found) => found,
+        .None => {
+            let node = btree.virtual_entry(part, n.path.clone(), !last, opts)
+            n.entries.push(move node)
+            n.entries.len() - 1
+        },
+    }
+    if !last {
+        n.entries[idx].dir = true
+        n.entries[idx].kind = .Dir
+        btree.insert_path(mut n.entries[idx], parts, at + 1, opts)
+    }
+}
+
+/// Fills `root` from tab-indented lines, one entry per line.
+fn fill_tab(mut root: btree.Node, text: str, opts: btree.Options) {
+    let lines: Vec<btree.TabLine> = []
+    for raw in text.lines() {
+        let tabs = 0
+        while tabs < raw.len() && raw.byte(tabs) == '\t' {
+            tabs += 1
+        }
+        let body = raw[tabs..]
+        if body.len() == 0 {
+            continue
+        }
+        let entry = btree.TabLine { name: body.clone(), depth: tabs }
+        if opts.fflinks && body.contains(" -> ") {
+            let at = try { body.find(" -> ")? } catch { std.NotFound { .. } => body.len() }
+            if at < body.len() {
+                entry.name = body[0..at].clone()
+                entry.link_target = body[at + 4..].clone()
+            }
+        }
+        lines.push(move entry)
+    }
+    let idx = 0
+    btree.tab_level(mut root, lines, mut idx, 0, opts)
+}
+
+/// Builds the entries at `depth` below `parent` from tab-indented lines.
+fn tab_level(mut parent: btree.Node, lines: Vec<btree.TabLine>, mut idx: u64, depth: u64, opts: btree.Options) {
+    while idx < lines.len() {
+        if lines[idx].depth != depth {
+            return
+        }
+        let name = lines[idx].name.clone()
+        let target = lines[idx].link_target.clone()
+        idx += 1
+        let has_kids = idx < lines.len() && lines[idx].depth > depth
+        let node = btree.virtual_line(name, parent.path.clone(), has_kids, target, opts)
+        parent.entries.push(move node)
+        let last = parent.entries.len() - 1
+        if has_kids {
+            btree.tab_level(mut parent.entries[last], lines, mut idx, depth + 1, opts)
+        }
+    }
+}
+
+/// One virtual node for a path component.
+fn virtual_entry(name: str, parent: str, dir: bool, opts: btree.Options) -> btree.Node {
+    let target = ""
+    if opts.fflinks && name.contains(" -> ") {
+        let left = ""
+        let right = ""
+        btree.split_link(name, mut left, mut right)
+        let node = btree.vnode(left, parent, false)
+        node.kind = .Symlink
+        node.target = right
+        return node
+    }
+    btree.vnode(name, parent, dir)
+}
+
+/// One virtual node for a tab-indented line.
+fn virtual_line(name: str, parent: str, dir: bool, target: str, opts: btree.Options) -> btree.Node {
+    if target.len() > 0 {
+        let node = btree.vnode(name, parent, false)
+        node.kind = .Symlink
+        node.target = target.clone()
+        return node
+    }
+    btree.virtual_entry(name, parent, dir, opts)
+}
+
+/// A node with no real metadata, as `--fromfile` entries have.
+fn vnode(name: str, parent: str, dir: bool) -> btree.Node {
+    let path = parent.clone()
+    path.push("/")
+    path.push(name.clone())
+    btree.Node {
+        name: name.clone(),
+        path: path,
+        kind: if dir { .Dir } else { .File },
+        dir: dir,
+    }
+}
+
+/// Splits `link -> target` into its two halves.
+fn split_link(line: str, mut left: str, mut right: str) {
+    let at = try { line.find(" -> ")? } catch { std.NotFound { .. } => line.len() }
+    if at >= line.len() {
+        left.push(line)
+    } else {
+        left.push(line[0..at])
+        right.push(line[at + 4..])
+    }
+}
+
+/// The index of `name` among `n`'s children, if it is already there.
+fn child_index(n: btree.Node, name: str) -> Option<u64> {
+    for i in 0..n.entries.len() {
+        if n.entries[i].name == name {
+            return .Some(i)
+        }
+    }
+    .None
+}
+
+/// The `.info` rules that apply inside `dir`: inherited ones plus its own.
+pub fn info_for(mut ctx: btree.Context, dir: str) -> Vec<btree.InfoRule> needs { std.sys.Fs } {
+    if !ctx.opts.info && ctx.opts.infofile is .None {
+        return []
+    }
+    if ctx.infos.lookup(dir) is .Some(found) {
+        return found.clone()
+    }
+    let rules: Vec<btree.InfoRule> = []
+    if ctx.opts.info && dir != "." && dir != "/" {
+        let parent = try { std.path.parent(dir)? } catch { std.NotFound { .. } => "" }
+        if parent.len() > 0 && parent != dir {
+            for rule in btree.info_for(mut ctx, parent) {
+                rules.push(rule.clone())
+            }
+        }
+    }
+    if ctx.opts.infofile is .Some(file) {
+        let base: Vec<btree.InfoRule> = []
+        if ctx.infos.lookup("\x00infofile") is .Some(found) {
+            for rule in found {
+                base.push(rule.clone())
+            }
+        } else {
+            for rule in btree.read_info_file(file) {
+                base.push(rule.clone())
+            }
+            ctx.infos.insert("\x00infofile".clone(), base.clone())
+        }
+        for rule in base {
+            rules.push(rule.clone())
+        }
+    }
+    if ctx.opts.info {
+        let file = std.path.join(dir, ".info")
+        for rule in btree.read_info_file(file) {
+            rules.push(rule.clone())
+        }
+    }
+    ctx.infos.insert(dir.clone(), rules.clone())
+    rules
+}
+
+/// Reads one `.info` file into its pattern-and-comment rules.
+pub fn read_info_file(path: str) -> Vec<btree.InfoRule> needs { std.sys.Fs } {
+    let out: Vec<btree.InfoRule> = []
+    let text = btree.read_text_at(path) ?? ""
+    let pending: Vec<str> = []
+    let comment: Vec<str> = []
+    let collecting = false
+    for raw in text.lines() {
+        if raw.starts_with("\t") {
+            if !collecting {
+                comment.clear()
+                collecting = true
+            }
+            comment.push(raw[1..].clone())
+            continue
+        }
+        if collecting {
+            btree.attach_info(mut out, pending, comment)
+            pending.clear()
+            comment.clear()
+            collecting = false
+        }
+        let line = raw.trim()
+        if line.len() == 0 || line.starts_with("#") {
+            continue
+        }
+        pending.push(line.clone())
+    }
+    if collecting {
+        btree.attach_info(mut out, pending, comment)
+    }
+    out
+}
+
+/// Adds `comment`, joined by newlines, to each pattern in `patterns`.
+fn attach_info(mut out: Vec<btree.InfoRule>, patterns: Vec<str>, comment: Vec<str>) {
+    let text = ""
+    for i in 0..comment.len() {
+        if i > 0 { text.push("\n") }
+        text.push(comment[i].clone())
+    }
+    for pattern in patterns {
+        out.push(btree.InfoRule { pattern: pattern.clone(), text: text.clone() })
+    }
+}
+
+/// The comment the last matching rule in `rules` gives `name`, if any.
+pub fn info_lookup(rules: Vec<btree.InfoRule>, name: str) -> str {
+    let i = rules.len()
+    while i > 0 {
+        i -= 1
+        if btree.glob(rules[i].pattern, name, false) {
+            return rules[i].text.clone()
+        }
+    }
+    ""
+}
+
+/// A node whose metadata comes for free from the directory entry, when `kind` names it.
+fn lite_meta(move path: str, move name: str, kind: std.sys.FileKind) -> btree.Node needs { std.sys.FsSys, std.sys.Fs } {
+    if kind is .Dir {
+        btree.Node { name: name, path: path, kind: .Dir, dir: true }
+    } else if kind is .File {
+        btree.Node { name: name, path: path, kind: .File, dir: false }
+    } else {
+        btree.meta_owned(path, name)
+    }
+}

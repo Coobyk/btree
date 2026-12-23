@@ -1,0 +1,147 @@
+namespace btree
+
+/// Whichever of the `|`-separated globs in `patterns` matches `name`.
+pub fn matched(patterns: str, name: str, fold: bool) -> bool {
+    if !patterns.contains("|") {
+        return btree.glob(patterns, name, fold)
+    }
+    for one in patterns.split("|") {
+        if btree.glob(one, name, fold) {
+            return true
+        }
+    }
+    false
+}
+
+/// Whether `text` has any ASCII letter, so folding can matter.
+pub fn has_ascii_letter(text: str) -> bool {
+    let i = 0
+    while i < text.len() {
+        let c = text.byte(i)
+        if (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') {
+            return true
+        }
+        i += 1
+    }
+    false
+}
+
+/// Whether `name` matches the shell glob `pattern` (`*`, `?`, `[...]`, and `\` escapes).
+pub fn glob(pattern: str, name: str, fold: bool) -> bool {
+    btree.glob_at(pattern, 0, name, 0, fold)
+}
+
+/// `glob` from `pi` in `pattern` and `si` in `name` on.
+priv fn glob_at(pattern: str, pi: u64, name: str, si: u64, fold: bool) -> bool {
+    if pi >= pattern.len() {
+        return si >= name.len()
+    }
+    let c = pattern.byte(pi)
+    if c == '*' {
+        let next = pi + 1
+        while next < pattern.len() && pattern.byte(next) == '*' {
+            next += 1
+        }
+        if next >= pattern.len() {
+            return true
+        }
+        let at = si
+        loop {
+            if btree.glob_at(pattern, next, name, at, fold) {
+                return true
+            }
+            if at >= name.len() {
+                return false
+            }
+            at = btree.next_rune(name, at)
+        }
+    } else if c == '?' {
+        if si >= name.len() {
+            return false
+        }
+        btree.glob_at(pattern, pi + 1, name, btree.next_rune(name, si), fold)
+    } else if c == '[' {
+        btree.class_at(pattern, pi, name, si, fold)
+    } else {
+        let want = if c == '\\' && pi + 1 < pattern.len() { pattern.byte(pi + 1) } else { c }
+        if si >= name.len() {
+            return false
+        }
+        let bound = if c == '\\' { pi + 2 } else { pi + 1 }
+        let got = name.byte(si)
+        if btree.same_byte(want, got, fold) {
+            btree.glob_at(pattern, bound, name, si + 1, fold)
+        } else {
+            false
+        }
+    }
+}
+
+/// The bracket expression starting at `pi` (its `[`), read against `name` at `si`.
+priv fn class_at(pattern: str, pi: u64, name: str, si: u64, fold: bool) -> bool {
+    if si >= name.len() {
+        return false
+    }
+    let got = name.byte(si)
+    let at = pi + 1
+    let negate = false
+    if at < pattern.len() && (pattern.byte(at) == '!' || pattern.byte(at) == '^') {
+        negate = true
+        at += 1
+    }
+    let hit = false
+    let first = true
+    let folded = if fold { btree.lower(got) } else { got }
+    while at < pattern.len() {
+        let c = pattern.byte(at)
+        if c == ']' && !first {
+            break
+        }
+        first = false
+        if at + 2 < pattern.len() && pattern.byte(at + 1) == '-' && pattern.byte(at + 2) != ']' {
+            let lo = if fold { btree.lower(c) } else { c }
+            let hi = if fold { btree.lower(pattern.byte(at + 2)) } else { pattern.byte(at + 2) }
+            if folded >= lo && folded <= hi {
+                hit = true
+            }
+            at += 3
+        } else {
+            if btree.same_byte(c, got, fold) {
+                hit = true
+            }
+            at += 1
+        }
+    }
+    if at >= pattern.len() {
+        return false
+    }
+    if hit != negate {
+        btree.glob_at(pattern, at + 1, name, si + 1, fold)
+    } else {
+        false
+    }
+}
+
+/// The byte after the UTF-8 sequence starting at `at`.
+pub fn next_rune(s: str, at: u64) -> u64 {
+    let i = at + 1
+    while i < s.len() && (s.byte(i) & 0xc0) == 0x80 {
+        i += 1
+    }
+    i
+}
+
+/// Two pattern/rune bytes equal, folding ASCII case when `fold`.
+priv fn same_byte(a: u8, b: u8, fold: bool) -> bool {
+    if fold { btree.lower(a) == btree.lower(b) } else { a == b }
+}
+
+/// `c` folded to lower case when it is an ASCII letter.
+pub fn lower(c: u8) -> u8 {
+    if c >= 'A' && c <= 'Z' { c + 32 } else { c }
+}
+
+/// Whether `name` has the shape of `pattern` under `--ignore-case`'s rules.
+pub fn prefix_of(name: str, prefix: str) -> bool {
+    name.len() >= prefix.len() && name[0..prefix.len()] == prefix
+}

@@ -1,0 +1,278 @@
+namespace btree
+
+/// `t` formatted the way `--timefmt`'s `strftime` template asks.
+pub fn timefmt(t: std.time.Timestamp, fmt: str) -> str needs { std.sys.Clock } {
+    let utc = std.time.DateTime { date: std.time.Date { year: 1970, month: 1, day: 1 }, time: std.time.TimeOfDay { hour: 0, minute: 0, second: 0, nano: 0 } }
+    let when = std.time.local(t) ?? utc
+    let out = ""
+    let i = 0
+    while i < fmt.len() {
+        let c = fmt.byte(i)
+        if c != '%' || i + 1 >= fmt.len() {
+            out.push(fmt[i..i + 1])
+            i += 1
+            continue
+        }
+        let d = fmt.byte(i + 1)
+        btree.push_directive(mut out, t, when, d)
+        i += 2
+    }
+    out
+}
+
+/// Appends one `%d` directive's text for `t`.
+priv fn push_directive(mut out: str, t: std.time.Timestamp, when: std.time.DateTime, d: u8) needs { std.sys.Clock } {
+    let weekday = btree.mod(std.time.days_from_civil(when.date) + 4, 7)
+    match d {
+        'Y' => btree.push_num(mut out, when.date.year.to_i64(), 4),
+        'y' => btree.push_pad(mut out, btree.mod(when.date.year.to_i64(), 100), 2, "0"),
+        'C' => btree.push_pad(mut out, btree.div(when.date.year.to_i64(), 100), 2, "0"),
+        'm' => btree.push_pad(mut out, when.date.month.to_u64().to_i64(), 2, "0"),
+        'd' => btree.push_pad(mut out, when.date.day.to_u64().to_i64(), 2, "0"),
+        'e' => btree.push_pad(mut out, when.date.day.to_u64().to_i64(), 2, " "),
+        'H' => btree.push_pad(mut out, when.time.hour.to_u64().to_i64(), 2, "0"),
+        'k' => btree.push_pad(mut out, when.time.hour.to_u64().to_i64(), 2, " "),
+        'I' => btree.push_pad(mut out, btree.hour12(when.time.hour.to_u64()), 2, "0"),
+        'l' => btree.push_pad(mut out, btree.hour12(when.time.hour.to_u64()), 2, " "),
+        'M' => btree.push_pad(mut out, when.time.minute.to_u64().to_i64(), 2, "0"),
+        'S' => btree.push_pad(mut out, when.time.second.to_u64().to_i64(), 2, "0"),
+        'N' => btree.push_pad(mut out, when.time.nano.to_u64().to_i64(), 9, "0"),
+        'p' => out.push(if when.time.hour.to_u64() < 12 { "AM" } else { "PM" }),
+        'P' => out.push(if when.time.hour.to_u64() < 12 { "am" } else { "pm" }),
+        'a' => out.push(btree.weekday_short(weekday)),
+        'A' => out.push(btree.weekday_long(weekday)),
+        'b' | 'h' => out.push(btree.month_short(when.date.month.to_u64())),
+        'B' => out.push(btree.month_long(when.date.month.to_u64())),
+        'j' => btree.push_pad(mut out, btree.day_of_year(when), 3, "0"),
+        's' => btree.push_pad(mut out, btree.div(t.ns, 1_000_000_000), 1, "0"),
+        'u' => btree.push_pad(mut out, btree.iso_weekday(weekday), 1, "0"),
+        'w' => btree.push_pad(mut out, weekday, 1, "0"),
+        'z' => btree.push_zone(mut out, t),
+        'Z' => out.push(""),
+        'F' => {
+            out.push(btree.ymd(when))
+        },
+        'T' => out.push(btree.hms(when)),
+        'R' => out.push(btree.hm(when)),
+        'D' => out.push(btree.mdy(when)),
+        'r' => {
+            out.push(btree.hms12(when))
+            out.push(" ")
+            out.push(if when.time.hour.to_u64() < 12 { "AM" } else { "PM" })
+        },
+        'c' => out.push(btree.c_time(when)),
+        'x' => out.push(btree.mdy(when)),
+        'X' => out.push(btree.hms(when)),
+        'n' => out.push("\n"),
+        't' => out.push("\t"),
+        '%' => out.push("%"),
+        _ => {
+            out.push("%")
+            out.push(btree.once(d))
+        },
+    }
+}
+
+/// A one-byte string for `c`.
+priv fn once(c: u8) -> str {
+    let s = ""
+    s.push_byte(c)
+    s
+}
+
+/// Pushes `n` with at least `width` digits, padded with `pad`.
+pub fn push_pad(mut out: str, n: i64, width: u64, pad: str) {
+    let text = ""
+    std.text.push_i64(mut text, n)
+    if text.len() < width {
+        for _ in 0..(width - text.len()) { out.push(pad) }
+    }
+    out.push(text)
+}
+
+/// Pushes `n` with four or more digits.
+priv fn push_num(mut out: str, n: i64, width: u64) {
+    btree.push_pad(mut out, n, width, "0")
+}
+
+/// `a / b` truncating toward zero.
+pub fn div(a: i64, b: i64) -> i64 {
+    a / b
+}
+
+/// `a` modulo `b`, always in `0..b`.
+pub fn mod(a: i64, b: i64) -> i64 {
+    let r = a % b
+    if r < 0 { r + b } else { r }
+}
+
+/// The 12-hour clock hour for `hour`.
+priv fn hour12(hour: u64) -> i64 {
+    let h = hour % 12
+    if h == 0 { 12 } else { h.to_i64() }
+}
+
+/// The ISO weekday of `t`: 1 is Monday.
+priv fn iso_weekday(w: i64) -> i64 {
+    if w == 0 { 7 } else { w }
+}
+
+/// The day of the year of `when`: 1-based.
+priv fn day_of_year(when: std.time.DateTime) -> i64 {
+    let total = when.date.day.to_u64().to_i64()
+    for m in 1..when.date.month.to_u64() {
+        total += btree.month_days(when.date.year, m).to_i64()
+    }
+    total
+}
+
+/// How many days month `m` (1-based) has in `year`.
+fn month_days(year: i32, m: u64) -> u64 {
+    if m == 2 {
+        if std.time.is_leap(year) { 29 } else { 28 }
+    } else if m == 4 || m == 6 || m == 9 || m == 11 {
+        30
+    } else {
+        31
+    }
+}
+
+/// `Mon`, `Tue`, and so on.
+fn weekday_short(w: i64) -> str {
+    match w {
+        0 => "Sun",
+        1 => "Mon",
+        2 => "Tue",
+        3 => "Wed",
+        4 => "Thu",
+        5 => "Fri",
+        _ => "Sat",
+    }
+}
+
+/// `Monday`, `Tuesday`, and so on.
+fn weekday_long(w: i64) -> str {
+    match w {
+        0 => "Sunday",
+        1 => "Monday",
+        2 => "Tuesday",
+        3 => "Wednesday",
+        4 => "Thursday",
+        5 => "Friday",
+        _ => "Saturday",
+    }
+}
+
+/// `Jan`, `Feb`, and so on.
+fn month_short(m: u64) -> str {
+    match m {
+        1 => "Jan",
+        2 => "Feb",
+        3 => "Mar",
+        4 => "Apr",
+        5 => "May",
+        6 => "Jun",
+        7 => "Jul",
+        8 => "Aug",
+        9 => "Sep",
+        10 => "Oct",
+        11 => "Nov",
+        _ => "Dec",
+    }
+}
+
+/// `January`, `February`, and so on.
+fn month_long(m: u64) -> str {
+    match m {
+        1 => "January",
+        2 => "February",
+        3 => "March",
+        4 => "April",
+        5 => "May",
+        6 => "June",
+        7 => "July",
+        8 => "August",
+        9 => "September",
+        10 => "October",
+        11 => "November",
+        _ => "December",
+    }
+}
+
+/// `2026-12-23`.
+fn ymd(when: std.time.DateTime) -> str {
+    let s = ""
+    btree.push_pad(mut s, when.date.year.to_i64(), 4, "0")
+    s.push("-")
+    btree.push_pad(mut s, when.date.month.to_u64().to_i64(), 2, "0")
+    s.push("-")
+    btree.push_pad(mut s, when.date.day.to_u64().to_i64(), 2, "0")
+    s
+}
+
+/// `19:27:42`.
+fn hms(when: std.time.DateTime) -> str {
+    let s = ""
+    btree.push_pad(mut s, when.time.hour.to_u64().to_i64(), 2, "0")
+    s.push(":")
+    btree.push_pad(mut s, when.time.minute.to_u64().to_i64(), 2, "0")
+    s.push(":")
+    btree.push_pad(mut s, when.time.second.to_u64().to_i64(), 2, "0")
+    s
+}
+
+/// `07:27:42`.
+fn hms12(when: std.time.DateTime) -> str {
+    let s = ""
+    btree.push_pad(mut s, btree.hour12(when.time.hour.to_u64()), 2, "0")
+    s.push(":")
+    btree.push_pad(mut s, when.time.minute.to_u64().to_i64(), 2, "0")
+    s.push(":")
+    btree.push_pad(mut s, when.time.second.to_u64().to_i64(), 2, "0")
+    s
+}
+
+/// `19:27`.
+fn hm(when: std.time.DateTime) -> str {
+    let s = ""
+    btree.push_pad(mut s, when.time.hour.to_u64().to_i64(), 2, "0")
+    s.push(":")
+    btree.push_pad(mut s, when.time.minute.to_u64().to_i64(), 2, "0")
+    s
+}
+
+/// `12/23/26`.
+fn mdy(when: std.time.DateTime) -> str {
+    let s = ""
+    btree.push_pad(mut s, when.date.month.to_u64().to_i64(), 2, "0")
+    s.push("/")
+    btree.push_pad(mut s, when.date.day.to_u64().to_i64(), 2, "0")
+    s.push("/")
+    btree.push_pad(mut s, btree.mod(when.date.year.to_i64(), 100), 2, "0")
+    s
+}
+
+/// `Wed Dec 23 19:27:42 2026`.
+fn c_time(when: std.time.DateTime) -> str {
+    let s = ""
+    s.push(btree.weekday_short(btree.mod(std.time.days_from_civil(when.date) + 4, 7)))
+    s.push(" ")
+    s.push(btree.month_short(when.date.month.to_u64()))
+    s.push(" ")
+    btree.push_pad(mut s, when.date.day.to_u64().to_i64(), 2, " ")
+    s.push(" ")
+    s.push(btree.hms(when))
+    s.push(" ")
+    btree.push_pad(mut s, when.date.year.to_i64(), 4, "0")
+    s
+}
+
+/// `+0100` for the zone `t` is in.
+fn push_zone(mut out: str, t: std.time.Timestamp) needs { std.sys.Clock } {
+    let offset = std.sys.Clock.zone_offset(t) ?? 0
+    let east = offset >= 0
+    let abs = if east { offset } else { -offset }
+    out.push(if east { "+" } else { "-" })
+    btree.push_pad(mut out, btree.div(abs, 3600), 2, "0")
+    btree.push_pad(mut out, btree.mod(btree.div(abs, 60), 60), 2, "0")
+}

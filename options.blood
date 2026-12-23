@@ -1,0 +1,109 @@
+namespace btree
+
+/// The order one directory's entries are listed in.
+@derive(Copy, Eq)
+pub enum Sort {
+    Name
+    Version
+    Size
+    Mtime
+    Ctime
+    None
+}
+
+/// How a name keeps bytes that a terminal would not print.
+@derive(Copy, Eq)
+pub enum Escape {
+    Octal
+    Question
+    Raw
+}
+
+/// Which drawing characters the connectors and their continuation use.
+@derive(Copy, Eq)
+pub enum Charset {
+    Utf8
+    Ascii
+    Ansi
+    Cp437
+}
+
+/// How the listing is written out.
+@derive(Copy, Eq)
+pub enum Format {
+    Text
+    Xml
+    Json
+    Html
+}
+
+/// Everything the walker and the renderers read, resolved from the command line.
+pub struct Options {
+    all: bool = false
+    dirs_only: bool = false
+    follow: bool = false
+    full_path: bool = false
+    one_fs: bool = false
+    depth: Option<u64> = .None
+    rerun: bool = false
+    pattern: Option<str> = .None
+    exclude: Option<str> = .None
+    gitignore: bool = false
+    gitfile: Option<str> = .None
+    ignore_case: bool = false
+    match_dirs: bool = false
+    prune: bool = false
+    metafirst: bool = false
+    info: bool = false
+    infofile: Option<str> = .None
+    report: bool = true
+    charset: Charset = .Utf8
+    charset_name: str = "UTF-8"
+    filelimit: Option<u64> = .None
+    condense: bool = false
+    escape: Escape = .Octal
+    quoted: bool = false
+    perm: bool = false
+    user: bool = false
+    group: bool = false
+    size: bool = false
+    human: bool = false
+    si: bool = false
+    du: bool = false
+    date: bool = false
+    time_fmt: Option<str> = .None
+    classify: bool = false
+    inodes: bool = false
+    device: bool = false
+    acl: bool = false
+    selinux: bool = false
+    sort: Sort = .Name
+    reverse: bool = false
+    dirs_first: bool = false
+    files_first: bool = false
+    no_indent: bool = false
+    color: bool = false
+    compress: u64 = 0
+    hyperlink: bool = false
+    scheme: str = "file://"
+    authority: str = ""
+    format: Format = .Text
+    html_base: str = ""
+    html_title: str = "Directory Tree"
+    html_nolinks: bool = false
+    html_intro: Option<str> = .None
+    html_outro: Option<str> = .None
+    fromfile: bool = false
+    fromtabfile: bool = false
+    fflinks: bool = false
+    opt_toggle: bool = false
+}
+
+/// What the entries a listing printed add up to.
+@derive(Copy)
+pub struct Tally {
+    dirs: u64 = 0
+    files: u64 = 0
+    bytes: u64 = 0
+    dirty: bool = false
+}

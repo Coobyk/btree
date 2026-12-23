@@ -1,0 +1,314 @@
+namespace btree
+
+// ANSI styles, one per kind of entry, so a listing reads at a glance.
+const STYLE_DIR: str = "\x1b[01;34m"
+const STYLE_LINK: str = "\x1b[01;36m"
+const STYLE_EXEC: str = "\x1b[01;32m"
+const STYLE_PIPE: str = "\x1b[40;33m"
+const STYLE_SOCKET: str = "\x1b[01;35m"
+const STYLE_DEVICE: str = "\x1b[40;33;01m"
+const STYLE_ORPHAN: str = "\x1b[40;31;01m"
+const STYLE_PLAIN: str = "\x1b[00m"
+const STYLE_RESET: str = "\x1b[0m"
+
+/// `n` written in decimal.
+pub fn byte_text(n: u64) -> str {
+    let s = ""
+    std.text.push_u64(mut s, n)
+    s
+}
+
+/// `n` bytes as `-h` (powers of 1024) or `--si` (powers of 1000) spell them.
+pub fn size_text(n: u64, opts: btree.Options) -> str {
+    if opts.si {
+        btree.si_text(n)
+    } else if opts.human {
+        btree.human_text(n)
+    } else {
+        btree.byte_text(n)
+    }
+}
+
+/// `n` in powers of 1000: `1.5k`, `2.5M`.
+pub fn si_text(n: u64) -> str {
+    let s = ""
+    btree.push_scale(mut s, n, 1000, "k", "M", "G", "T")
+    s
+}
+
+/// `n` in powers of 1024: `4.0K`, `1.5M`.
+pub fn human_text(n: u64) -> str {
+    let s = ""
+    btree.push_scale(mut s, n, 1024, "K", "M", "G", "T")
+    s
+}
+
+/// Appends `n` scaled by `unit` with the unit ladder `one`, `mid`, `big`, `huge`.
+priv fn push_scale(mut out: str, n: u64, unit: u64, one: str, mid: str, big: str, huge: str) {
+    if n < unit {
+        std.text.push_u64(mut out, n)
+        return
+    }
+    let size: u64 = n
+    let idx: u64 = 1
+    while size >= unit * unit {
+        size /= unit
+        idx += 1
+    }
+    let suffix = if idx == 1 { one } else if idx == 2 { mid } else if idx == 3 { big } else { huge }
+    if (size + 52) / unit >= 10 {
+        out.push_u64((size * 2 + unit) / (2 * unit))
+    } else {
+        let tenths = (size * 10 + unit / 2) / unit
+        out.push_u64(tenths / 10)
+        out.push(".")
+        out.push_u64(tenths % 10)
+    }
+    out.push(suffix)
+}
+
+/// The user name for `uid`, or the number when the host does not name it.
+pub fn user_text(n: btree.Node, names: btree.Names) -> str {
+    if names.users.lookup(n.uid) is .Some(name) {
+        name
+    } else {
+        btree.byte_text(n.uid.to_u64())
+    }
+}
+
+/// The group name for `gid`, or the number when the host does not name it.
+pub fn group_text(n: btree.Node, names: btree.Names) -> str {
+    if names.groups.lookup(n.gid) is .Some(name) {
+        name
+    } else {
+        btree.byte_text(n.gid.to_u64())
+    }
+}
+
+/// The `ls -l` permission letters of `n`, with `--acl` adding its flag byte.
+pub fn perm_text(n: btree.Node, opts: btree.Options) -> str {
+    let s = ""
+    s.push(btree.kind_letter(n))
+    s.push(if (n.mode & 0o400) != 0 { "r" } else { "-" })
+    s.push(if (n.mode & 0o200) != 0 { "w" } else { "-" })
+    s.push(btree.exec_letter(n.mode, 0o100, 0o4000, "s", "S"))
+    s.push(if (n.mode & 0o040) != 0 { "r" } else { "-" })
+    s.push(if (n.mode & 0o020) != 0 { "w" } else { "-" })
+    s.push(btree.exec_letter(n.mode, 0o010, 0o2000, "s", "S"))
+    s.push(if (n.mode & 0o004) != 0 { "r" } else { "-" })
+    s.push(if (n.mode & 0o002) != 0 { "w" } else { "-" })
+    s.push(btree.exec_letter(n.mode, 0o001, 0o1000, "t", "T"))
+    if opts.acl {
+        s.push(" ")
+    }
+    s
+}
+
+/// The letter naming `n`'s kind, as `ls -l` opens its permission column.
+priv fn kind_letter(n: btree.Node) -> str {
+    if n.kind is .Dir {
+        "d"
+    } else if n.kind is .Symlink {
+        "l"
+    } else if n.kind is .Other {
+        match n.mode & 0o170000 {
+            0o010000 => "p",
+            0o140000 => "s",
+            0o020000 => "c",
+            0o060000 => "b",
+            _ => "-",
+        }
+    } else {
+        "-"
+    }
+}
+
+/// One execute letter, `special` when the set-id/sticky bit is set over an executable.
+priv fn exec_letter(mode: u16, exec: u16, special: u16, set: str, unset: str) -> str {
+    let can = (mode & exec) != 0
+    if (mode & special) != 0 {
+        if can { set.clone() } else { unset.clone() }
+    } else if can {
+        "x"
+    } else {
+        "-"
+    }
+}
+
+/// The tree suffix `-F` adds to a name.
+pub fn class_text(n: btree.Node) -> str {
+    if n.kind is .Dir {
+        "/"
+    } else if n.kind is .Other {
+        match n.mode & 0o170000 {
+            0o010000 => "|",
+            0o140000 => "=",
+            0o020000 | 0o060000 => ">",
+            _ => "",
+        }
+    } else if (n.mode & 0o111) != 0 && n.kind is .File {
+        "*"
+    } else {
+        ""
+    }
+}
+
+/// Appends `name` the way the escape mode asks: verbatim, with octal escapes, or with `?`.
+pub fn push_escaped(mut out: std.bytes.Bytes, name: str, mode: btree.Escape) {
+    if mode is .Raw {
+        out.push_str(name)
+        return
+    }
+    let all_printable = true
+    let k = 0
+    while k < name.len() {
+        let c = name.byte(k)
+        if c < ' ' || c == '\x7f' {
+            all_printable = false
+            break
+        }
+        k += 1
+    }
+    if all_printable {
+        out.push_str(name)
+        return
+    }
+    let i = 0
+    while i < name.len() {
+        let step = btree.rune_end(name, i)
+        let c = name.byte(i)
+        let printable = step > i + 1 || (c >= ' ' && c != '\x7f')
+        if printable {
+            out.push_str(name[i..step])
+        } else if mode is .Question {
+            out.push_str("?")
+        } else {
+            btree.push_octal(mut out, c)
+        }
+        i = step
+    }
+}
+
+/// The end of the rune starting at `at`, or `at + 1` when the bytes are not UTF-8.
+pub fn rune_end(s: str, at: u64) -> u64 {
+    let c = s.byte(at)
+    let width = if c < 0x80 { 1 } else if (c & 0xe0) == 0xc0 { 2 } else if (c & 0xf0) == 0xe0 { 3 } else if (c & 0xf8) == 0xf0 { 4 } else { 1 }
+    if at + width > s.len() {
+        return at + 1
+    }
+    let k = at + 1
+    while k < at + width {
+        if (s.byte(k) & 0xc0) != 0x80 {
+            return at + 1
+        }
+        k += 1
+    }
+    at + width
+}
+
+/// Appends `c` as `\NNN`, the octal escape a listing uses for a byte it cannot print.
+priv fn push_octal(mut out: std.bytes.Bytes, c: u8) {
+    out.push_str("\\")
+    out.push_u64((c >> 6).to_u64())
+    out.push_u64(((c >> 3) & 7).to_u64())
+    out.push_u64((c & 7).to_u64())
+}
+
+/// The style that paints `n`, or `""` when colour is off.
+pub fn style_of(n: btree.Node, opts: btree.Options) -> str {
+    if !opts.color {
+        return ""
+    }
+    if n.kind is .Symlink {
+        if n.broken { STYLE_ORPHAN } else { STYLE_LINK }
+    } else if n.dir {
+        STYLE_DIR
+    } else if n.kind is .Other {
+        match n.mode & 0o170000 {
+            0o010000 => STYLE_PIPE,
+            0o140000 => STYLE_SOCKET,
+            0o020000 | 0o060000 => STYLE_DEVICE,
+            _ => STYLE_PLAIN,
+        }
+    } else if (n.mode & 0o111) != 0 {
+        STYLE_EXEC
+    } else {
+        STYLE_PLAIN
+    }
+}
+
+/// The date column text for `n`: the default pair of shapes, or `--timefmt`.
+pub fn date_text(n: btree.Node, opts: btree.Options) -> str needs { std.sys.Clock } {
+    let stamp = if opts.sort is .Ctime { n.ctime } else { n.mtime }
+    if opts.time_fmt is .Some(fmt) {
+        btree.timefmt(stamp, fmt)
+    } else if btree.stale(stamp) {
+        btree.civil_text(stamp, "%b %e  %Y")
+    } else {
+        btree.civil_text(stamp, "%b %e %H:%M")
+    }
+}
+
+/// Whether `t` is more than six months old or still to come, when a listing shows its year.
+pub fn stale(t: std.time.Timestamp) -> bool needs { std.sys.Clock } {
+    let six_months: i64 = 16_070_400_000_000_000
+    let now = std.sys.Clock.wall().ns
+    now - t.ns > six_months || t.ns > now
+}
+
+/// `t` formatted as `fmt`, the compact civil template the default date uses.
+fn civil_text(t: std.time.Timestamp, fmt: str) -> str needs { std.sys.Clock } {
+    let utc = std.time.DateTime { date: std.time.Date { year: 1970, month: 1, day: 1 }, time: std.time.TimeOfDay { hour: 0, minute: 0, second: 0, nano: 0 } }
+    let when = std.time.local(t) ?? utc
+    std.time.format_civil(when, fmt)
+}
+
+/// The user and group names the host's passwd and group databases state.
+pub fn load_names(users: bool, groups: bool) -> btree.Names needs { std.sys.Fs } {
+    let names = btree.Names {}
+    if users && btree.read_passwd("/etc/passwd") is .Some(lines) {
+        for line in lines {
+            if btree.name_row(line) is .Some(row) {
+                names.users.insert(row.id, row.name.clone())
+            }
+        }
+    }
+    if groups && btree.read_passwd("/etc/group") is .Some(lines) {
+        for line in lines {
+            if btree.name_row(line) is .Some(row) {
+                names.groups.insert(row.id, row.name.clone())
+            }
+        }
+    }
+    names
+}
+
+/// One `name:x:id:...` row of a passwd or group file.
+pub struct Row {
+    name: str
+    id: u32
+}
+
+/// The name and numeric id a passwd or group line states.
+priv fn name_row(line: str) -> Option<btree.Row> {
+    let parts = line.split(":")
+    if parts.len() < 3 {
+        return .None
+    }
+    let id = std.num.parse_u32(parts[2]) ?? 0xffff_ffff
+    if id == 0xffff_ffff {
+        return .None
+    }
+    .Some(btree.Row { name: parts[0].clone(), id: id })
+}
+
+/// The lines of a passwd-style file, or `.None` when it cannot be read.
+priv fn read_passwd(path: str) -> Option<Vec<str>> needs { std.sys.Fs } {
+    let text = try {
+        std.sys.Fs.read_text(path)?
+    } catch {
+        std.sys.IoError { .. } => return .None,
+        std.Malformed { .. } => return .None,
+    }
+    .Some(text.lines())
+}

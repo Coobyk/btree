@@ -1,0 +1,59 @@
+namespace btree
+
+/// One entry the listing shows, with everything its columns and formats need.
+pub struct Node {
+    name: str
+    path: str
+    kind: std.sys.FileKind
+    mode: u16 = 0
+    size: u64 = 0
+    mtime: std.time.Timestamp = std.time.Timestamp { ns: 0 }
+    ctime: std.time.Timestamp = std.time.Timestamp { ns: 0 }
+    mtime_sec: u64 = 0
+    ctime_sec: u64 = 0
+    inode: u64 = 0
+    dev: u64 = 0
+    uid: u32 = 0
+    gid: u32 = 0
+    dir: bool = false
+    target: str = ""
+    target_dir: bool = false
+    target_mode: u16 = 0
+    broken: bool = false
+    real_dev: u64 = 0
+    real_ino: u64 = 0
+    missing: bool = false
+    error: bool = false
+    over_limit: u64 = 0
+    looped: bool = false
+    folded: u64 = 0
+    info: str = ""
+    entries: Vec<btree.Node> = []
+}
+
+/// A directory identity, so a followed link never walks a directory twice.
+@derive(Copy, Eq)
+pub struct Id {
+    dev: u64
+    ino: u64
+}
+
+/// The user and group names `-u` and `-g` print, read from the host's databases.
+pub struct Names {
+    users: Map<u32, str> = Map.new()
+    groups: Map<u32, str> = Map.new()
+}
+
+/// One `gitignore` pattern, as a `.gitignore` file states it.
+pub struct Rule {
+    pattern: str
+    negate: bool = false
+    dir_only: bool = false
+    anchored: bool = false
+}
+
+/// One `.info` pattern and the comment that follows it.
+pub struct InfoRule {
+    pattern: str
+    text: str
+}
