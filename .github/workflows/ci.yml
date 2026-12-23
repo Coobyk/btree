@@ -24,3 +24,7 @@ jobs:
         run: blood build -o btree
       - name: Smoke test
         run: ./btree --version
+      - name: Release build
+        run: blood build --release -o btree-release
+      - name: Smoke test release
+        run: ./btree-release --version
