@@ -30,8 +30,7 @@ jobs:
           mkdir -p dist/btree-linux-x86_64
           cp btree dist/btree-linux-x86_64/btree
           cp README.md dist/btree-linux-x86_64/README.md
-          tar -C dist -czf btree-linux-x86_64.tar.gz btree-linux-x86_64
-          sha256sum btree-linux-x86_64.tar.gz > btree-linux-x86_64.tar.gz.sha256
+          (cd dist && tar -czf btree-linux-x86_64.tar.gz btree-linux-x86_64 && sha256sum btree-linux-x86_64.tar.gz > btree-linux-x86_64.tar.gz.sha256)
       - name: Publish release
         env:
           GH_TOKEN: ${{ github.token }}
