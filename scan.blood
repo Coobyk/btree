@@ -77,33 +77,51 @@ priv fn absorb(mut n: btree.Node, st: std.sys.CStat) needs { std.sys.Fs, std.sys
 
 /// Lists `n` and, when it is a directory worth entering, fills in what it holds.
 priv fn enter(mut n: btree.Node, mut ctx: btree.Context, depth: u64, mut visited: Vec<btree.Id>, open: bool) needs { std.sys.FsSys, std.sys.Fs } {
-    if n.missing {
+    let listed = btree.list_children(mut n, mut ctx, depth, mut visited, open)
+    if !listed {
         return
+    }
+    for i in 0..n.entries.len() {
+        let wide = n.entries[i].wide
+        btree.enter(mut n.entries[i], mut ctx, depth + 1, mut visited, wide)
+    }
+    if ctx.opts.prune {
+        btree.prune_children(mut n)
+    }
+    if ctx.opts.follow {
+        visited.push(btree.id_of(n))
+    }
+}
+
+/// Lists just the direct children of `n`, without descending into them.
+priv fn list_children(mut n: btree.Node, mut ctx: btree.Context, depth: u64, mut visited: Vec<btree.Id>, open: bool) -> bool needs { std.sys.FsSys, std.sys.Fs } {
+    if n.missing {
+        return false
     }
     let opts = ctx.opts
     let limit = opts.depth ?? std.u64.MAX
     let link = n.kind is .Symlink
     if link && !opts.follow && depth > 0 {
-        return
+        return false
     }
     if !n.dir || depth >= limit {
-        return
+        return false
     }
     if opts.one_fs && depth > 0 && n.dev != ctx.root_dev {
-        return
+        return false
     }
     let track_visits = opts.follow
     let id = btree.id_of(n)
     if link && track_visits && visited.contains(id) {
         n.looped = true
-        return
+        return false
     }
     let raw = try {
         std.sys.Fs.list(n.path)?
     } catch {
         std.sys.IoError { .. } => {
             n.error = true
-            return
+            return false
         }
     }
     if opts.filelimit is .Some(cap) && cap > 0 && !(opts.dirs_only || opts.exclude is .Some(_) || opts.pattern is .Some(_) || opts.gitignore || opts.gitfile is .Some(_) || open) {
@@ -116,7 +134,7 @@ priv fn enter(mut n: btree.Node, mut ctx: btree.Context, depth: u64, mut visited
         if count > cap {
             n.over_limit = count
             n.error = false
-            return
+            return false
         }
     }
     let rules: Vec<btree.Rule> = if opts.gitignore || opts.gitfile is .Some(_) { btree.rules_for(mut ctx, n.path) } else { [] }
@@ -147,24 +165,18 @@ priv fn enter(mut n: btree.Node, mut ctx: btree.Context, depth: u64, mut visited
         if filtering && btree.filtered(mut ctx, kid, rules, open, hit) {
             continue
         }
-        let wide = open || (opts.match_dirs && hit && kid.kind is .Dir)
-        btree.enter(mut kid, mut ctx, depth + 1, mut visited, wide)
+        kid.wide = open || (opts.match_dirs && hit && kid.kind is .Dir)
         kid.info = btree.info_lookup(infos, kid.name)
         kids.push(move kid)
     }
     if opts.filelimit is .Some(cap) && cap > 0 && kids.len() > cap {
         n.over_limit = kids.len()
         n.error = false
-        return
-    }
-    if track_visits {
-        visited.push(id)
+        return false
     }
     btree.sort_kids(mut kids, opts)
     n.entries = kids
-    if opts.prune {
-        btree.prune_children(mut n)
-    }
+    true
 }
 
 /// Identity of the directory a node would walk: its own, or the one its link names.
@@ -851,5 +863,123 @@ fn lite_meta(move path: str, move name: str, kind: std.sys.FileKind) -> btree.No
         btree.Node { name: name, path: path, kind: .File, dir: false }
     } else {
         btree.meta_owned(path, name)
+    }
+}
+
+/// Streams a text listing straight to standard output, one directory at a time.
+pub fn stream_text_paths(dirs: Vec<str>, mut ctx: btree.Context, look: btree.Look) -> bool needs { std.sys.FsSys, std.sys.Fs, std.sys.Clock, std.sys.Stdio } fails { std.sys.IoError } {
+    let out = std.bytes.Bytes.new()
+    let tally = btree.Tally {}
+    let g = btree.glyphs_of(look.opts)
+    let start = std.bytes.Bytes.new()
+    let visited: Vec<btree.Id> = []
+    if dirs.is_empty() {
+        btree.stream_root(".", ".", g, look, mut ctx, mut visited, mut out, mut tally, start)?
+    } else {
+        for path in dirs {
+            btree.stream_root(path.clone(), path, g, look, mut ctx, mut visited, mut out, mut tally, start)?
+        }
+    }
+    if look.opts.report {
+        out.push_str("\n")
+        out.push_str(btree.report_line(tally, look.opts))
+    }
+    btree.flush_chunk(mut out)?
+    !tally.dirty
+}
+
+/// Streams one root path and its subtree.
+fn stream_root(path: str, name: str, g: btree.Glyphs, look: btree.Look, mut ctx: btree.Context, mut visited: Vec<btree.Id>, mut out: std.bytes.Bytes, mut tally: btree.Tally, start: std.bytes.Bytes) needs { std.sys.FsSys, std.sys.Fs, std.sys.Clock, std.sys.Stdio } fails { std.sys.IoError } {
+    let root = btree.meta(path, name)
+    ctx.root_dev = root.dev
+    if root.missing {
+        btree.push_label(mut out, root, true, look)
+        out.push_str("  [error opening dir]")
+        out.push_str("\n")
+        tally.dirty = true
+        btree.flush_chunk(mut out)?
+        return
+    }
+    btree.stream_node(root, start, start.clone(), start, g, 0, true, look, mut ctx, mut visited, mut out, mut tally, false)?
+}
+
+/// Streams one node: its own line is written immediately after reading its children.
+priv fn stream_node(move n: btree.Node, head: std.bytes.Bytes, indent: std.bytes.Bytes, info_indent: std.bytes.Bytes, g: btree.Glyphs, depth: u64, root: bool, look: btree.Look, mut ctx: btree.Context, mut visited: Vec<btree.Id>, mut out: std.bytes.Bytes, mut tally: btree.Tally, open: bool) needs { std.sys.FsSys, std.sys.Fs, std.sys.Clock, std.sys.Stdio } fails { std.sys.IoError } {
+    let node = n
+    let listed = if node.dir {
+        btree.list_children(mut node, mut ctx, depth, mut visited, open)
+    } else {
+        false
+    }
+    if root && !node.missing && !node.dir {
+        node.error = true
+    }
+    btree.count(mut tally, node, root, look.opts)
+    btree.emit_node(mut out, node, head, info_indent, g, root, look)
+    if root || out.len() >= 8192 {
+        btree.flush_chunk(mut out)?
+    }
+    if !listed {
+        return
+    }
+    let node_id = btree.id_of(node)
+    let count = node.entries.len()
+    let seen = 0
+    let head_open = btree.head(g, indent, false, look.opts)
+    let head_last = btree.head(g, indent, true, look.opts)
+    let below_open = btree.below(g, indent, false, look.opts)
+    let below_last = btree.below(g, indent, true, look.opts)
+    let info_on = look.opts.info || look.opts.infofile is .Some(_)
+    let info_open = if info_on {
+        let info_opts = look.opts.clone()
+        info_opts.no_indent = false
+        btree.below(btree.glyphs_of(info_opts), info_indent, false, info_opts)
+    } else {
+        info_indent
+    }
+    let info_last = if info_on {
+        let info_opts = look.opts.clone()
+        info_opts.no_indent = false
+        btree.below(btree.glyphs_of(info_opts), info_indent, true, info_opts)
+    } else {
+        info_indent
+    }
+    for child in move node.entries {
+        let last = seen + 1 == count
+        let wide = child.wide
+        let child_info = if !info_on {
+            info_indent
+        } else if last {
+            info_last
+        } else {
+            info_open
+        }
+        btree.stream_node(
+            move child,
+            if last { head_last } else { head_open },
+            if last { below_last } else { below_open },
+            child_info,
+            g,
+            depth + 1,
+            false,
+            look,
+            mut ctx,
+            mut visited,
+            mut out,
+            mut tally,
+            wide,
+        )?
+        seen += 1
+    }
+    if look.opts.follow {
+        visited.push(node_id)
+    }
+}
+
+/// Writes the pending chunk to standard output and empties it.
+fn flush_chunk(mut out: std.bytes.Bytes) needs { std.sys.Stdio } fails { std.sys.IoError } {
+    if out.len() > 0 {
+        std.sys.Stdio.write_out(out)?
+        out.clear()
     }
 }

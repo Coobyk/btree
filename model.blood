@@ -26,6 +26,7 @@ pub struct Node {
     error: bool = false
     over_limit: u64 = 0
     looped: bool = false
+    wide: bool = false
     folded: u64 = 0
     info: str = ""
     entries: Vec<btree.Node> = []

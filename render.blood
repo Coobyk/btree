@@ -130,46 +130,7 @@ pub fn text(move roots: Vec<btree.Node>, look: btree.Look) -> btree.Listing need
 /// Prints one entry, its markers, and the entries below it.
 pub fn show(move n: btree.Node, head: std.bytes.Bytes, indent: std.bytes.Bytes, info_indent: std.bytes.Bytes, g: btree.Glyphs, depth: u64, root: bool, look: btree.Look, mut out: std.bytes.Bytes, mut tally: btree.Tally) needs { std.sys.Clock, std.sys.FsSys } {
     btree.count(mut tally, n, root, look.opts)
-    btree.push_line(mut out, n, head, root, look)
-    if n.looped {
-        out.push_str("  [recursive, not followed]")
-    }
-    if n.over_limit > 0 {
-        out.push_str("  [")
-        out.push_u64(n.over_limit)
-        out.push_str(" entries exceeds filelimit, not opening dir]")
-    } else if n.error {
-        out.push_str("  [error opening dir]")
-    }
-    out.push_str("\n")
-    if n.info.len() > 0 {
-        let rows = n.info.split("\n")
-        let meta_pad = 0
-        if look.opts.metafirst {
-            meta_pad = btree.meta_cell(n, root, look).len()
-        }
-        for i in 0..rows.len() {
-            for _ in 0..meta_pad { out.push_str(" ") }
-            out.push_bytes(info_indent.view_of())
-            out.push_str(" ")
-            if g.charset is .Utf8 {
-                if rows.len() == 1 {
-                    out.push_str("{")
-                } else if i == 0 {
-                    out.push_str("⎧")
-                } else if i + 1 == rows.len() {
-                    out.push_str("⎩")
-                } else {
-                    out.push_str("⎨")
-                }
-            } else {
-                out.push_str("[")
-            }
-            out.push_str(" ")
-            out.push_str(rows[i])
-            out.push_str("\n")
-        }
-    }
+    btree.emit_node(mut out, n, head, info_indent, g, root, look)
     if n.entries.is_empty() {
         return
     }
@@ -221,6 +182,50 @@ pub fn show(move n: btree.Node, head: std.bytes.Bytes, indent: std.bytes.Bytes, 
             mut tally,
         )
         seen += 1
+    }
+}
+
+/// Prints one node's own line, markers and info comments (but not its children).
+pub fn emit_node(mut out: std.bytes.Bytes, n: btree.Node, head: std.bytes.Bytes, info_indent: std.bytes.Bytes, g: btree.Glyphs, root: bool, look: btree.Look) needs { std.sys.Clock, std.sys.FsSys } {
+    btree.push_line(mut out, n, head, root, look)
+    if n.looped {
+        out.push_str("  [recursive, not followed]")
+    }
+    if n.over_limit > 0 {
+        out.push_str("  [")
+        out.push_u64(n.over_limit)
+        out.push_str(" entries exceeds filelimit, not opening dir]")
+    } else if n.error {
+        out.push_str("  [error opening dir]")
+    }
+    out.push_str("\n")
+    if n.info.len() > 0 {
+        let rows = n.info.split("\n")
+        let meta_pad = 0
+        if look.opts.metafirst {
+            meta_pad = btree.meta_cell(n, root, look).len()
+        }
+        for i in 0..rows.len() {
+            for _ in 0..meta_pad { out.push_str(" ") }
+            out.push_bytes(info_indent.view_of())
+            out.push_str(" ")
+            if g.charset is .Utf8 {
+                if rows.len() == 1 {
+                    out.push_str("{")
+                } else if i == 0 {
+                    out.push_str("⎧")
+                } else if i + 1 == rows.len() {
+                    out.push_str("⎩")
+                } else {
+                    out.push_str("⎨")
+                }
+            } else {
+                out.push_str("[")
+            }
+            out.push_str(" ")
+            out.push_str(rows[i])
+            out.push_str("\n")
+        }
     }
 }
 

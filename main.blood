@@ -291,6 +291,22 @@ pub fn host_name(cmd: btree.Btree) -> str needs { std.sys.Env, std.sys.Fs } {
     (std.sys.Fs.read_text("/proc/sys/kernel/hostname") ?? "").trim()
 }
 
+/// Whether this invocation can write its text listing progressively.
+pub fn can_stream(cmd: btree.Btree) -> bool {
+    !cmd.json && !cmd.xml && cmd.html is .None && !cmd.du && !cmd.prune && !cmd.condense && cmd.output is .None && !cmd.from_file && !cmd.from_tab_file
+}
+
+/// Streams a plain text listing to standard output as it walks the tree.
+pub fn stream_cmd(move cmd: btree.Btree) -> bool needs { std.sys.FsSys, std.sys.Fs, std.sys.Clock, std.sys.Stdio, std.sys.Env } fails { std.sys.IoError } {
+    let opts = btree.options(cmd, btree.wants_color(cmd))
+    let names = if opts.user || opts.group { btree.load_names(opts.user, opts.group) } else { btree.Names {} }
+    let ctx = btree.Context { opts: opts.clone(), names: btree.Names { users: names.users.clone(), groups: names.groups.clone() }, git: Map.new(), infos: Map.new() }
+    let authority = if opts.hyperlink { btree.host_name(cmd) } else { "" }
+    let cwd = if opts.hyperlink { try { std.sys.cwd()? } catch { std.sys.IoError { .. } => "/".clone() } } else { "" }
+    let look = btree.Look { opts: opts.clone(), names: names, authority: authority, cwd: cwd }
+    btree.stream_text_paths(cmd.dirs, mut ctx, look)?
+}
+
 /// Renders every path the command names.
 pub fn render(cmd: btree.Btree) -> btree.Listing needs { std.sys.FsSys, std.sys.Fs, std.sys.Clock, std.sys.Stdio, std.sys.Env } {
     let opts = btree.options(cmd, btree.wants_color(cmd))
@@ -358,6 +374,10 @@ pub fn main() -> u8 needs { std.sys.FsSys, std.sys.Fs, std.sys.Env, std.sys.Stdi
         if cmd.depth is .Some(levels) && levels == 0 {
             std.sys.Stdio.eprintln("btree: Invalid level, must be greater than 0.")
             return 1
+        }
+        if btree.can_stream(cmd) {
+            let clean = btree.stream_cmd(cmd)?
+            return if clean { 0 } else { 2 }
         }
         let listing = btree.render(cmd)
         if cmd.output is .Some(file) {
