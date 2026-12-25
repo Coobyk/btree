@@ -1,0 +1,312 @@
+namespace btree
+
+/// A node with just enough set for ordering and rendering checks.
+fn n_of(name: str, kind: std.sys.FileKind, dir: bool) -> btree.Node {
+    btree.Node { name: name.clone(), path: name.clone(), kind: kind, dir: dir }
+}
+
+test "human and si sizes match tree boundaries" {
+    assert btree.human_text(0) == "0"
+    assert btree.human_text(1023) == "1023"
+    assert btree.human_text(1024) == "1.0K"
+    assert btree.human_text(9216) == "9.0K"
+    assert btree.human_text(10188) == "10K"
+    assert btree.human_text(10240) == "10K"
+    assert btree.human_text(1048576) == "1.0M"
+    assert btree.human_text(1500000) == "1.4M"
+    assert btree.si_text(999) == "999"
+    assert btree.si_text(1000) == "1.0k"
+    assert btree.si_text(10000) == "10k"
+}
+
+test "size_text picks the requested unit" {
+    assert btree.size_text(42, btree.Options {}) == "42"
+    assert btree.size_text(2048, btree.Options { human: true }) == "2.0K"
+    assert btree.size_text(2000, btree.Options { si: true }) == "2.0k"
+}
+
+test "pad_left right-aligns in at least the requested width" {
+    assert btree.pad_left("7", 4) == "   7"
+    assert btree.pad_left("12345", 4) == "12345"
+    assert btree.pad_left("", 3) == "   "
+}
+
+test "glob handles stars, question marks and ranges" {
+    assert btree.glob("*.txt", "notes.txt", false)
+    assert !btree.glob("*.txt", "notes.txt.bak", false)
+    assert btree.glob("a*b*c", "axxbyyc", false)
+    assert btree.glob("a?c", "abc", false)
+    assert !btree.glob("a?c", "ac", false)
+    assert btree.glob("[a-c]x", "bx", false)
+    assert !btree.glob("[a-c]x", "dx", false)
+    assert btree.glob("[!a-c]x", "dx", false)
+    assert !btree.glob("[abc", "a", false)
+}
+
+test "glob folding is ASCII case-insensitive" {
+    assert btree.glob("*.TXT", "a.txt", true)
+    assert !btree.glob("*.TXT", "a.txt", false)
+    assert btree.glob("F?O", "foo", true)
+}
+
+test "matched accepts pipe-separated alternatives" {
+    assert btree.matched("*.txt", "a.txt", false)
+    assert btree.matched("*.txt|*.md", "README.md", false)
+    assert !btree.matched("*.txt|*.md", "README.rst", false)
+    assert btree.matched("a|b", "b", false)
+}
+
+test "has_ascii_letter only sees ASCII letters" {
+    assert btree.has_ascii_letter("abc")
+    assert btree.has_ascii_letter("A1")
+    assert !btree.has_ascii_letter("---123")
+    assert !btree.has_ascii_letter("üñï")
+}
+
+test "version compare orders numeric runs and letters" {
+    assert btree.vercmp("v2", "v10") == Ordering.Less
+    assert btree.vercmp("1.10", "1.2") == Ordering.Greater
+    assert btree.vercmp("1.0", "1.0.1") == Ordering.Less
+    assert btree.vercmp("b", "a") == Ordering.Greater
+    assert btree.vercmp("same", "same") == Ordering.Equal
+}
+
+test "gitignore rules parse comments, negation and anchors" {
+    let empty = btree.parse_rule("# comment")
+    assert empty.pattern == ""
+    let rule = btree.parse_rule("!/build/")
+    assert rule.negate
+    assert rule.dir_only
+    assert rule.anchored
+    assert rule.pattern == "build"
+}
+
+test "ignored uses the last matching rule" {
+    let rules: Vec<btree.Rule> = []
+    rules.push(btree.parse_rule("*.log"))
+    rules.push(btree.parse_rule("!keep.log"))
+    assert btree.ignored(rules, "drop.log", false)
+    assert !btree.ignored(rules, "keep.log", false)
+    rules.push(btree.parse_rule("keep.log"))
+    assert btree.ignored(rules, "keep.log", false)
+}
+
+test "ignored respects directory-only rules" {
+    let rules: Vec<btree.Rule> = []
+    rules.push(btree.parse_rule("build/"))
+    assert btree.ignored(rules, "build", true)
+    assert !btree.ignored(rules, "build", false)
+}
+
+test "info_lookup uses the last matching pattern" {
+    let rules: Vec<btree.InfoRule> = []
+    rules.push(btree.InfoRule { pattern: "*", text: "all" })
+    rules.push(btree.InfoRule { pattern: "*.txt", text: "text" })
+    assert btree.info_lookup(rules, "a.txt") == "text"
+    assert btree.info_lookup(rules, "a.bin") == "all"
+}
+
+test "order compares names, sizes and directory grouping" {
+    let a = n_of("a", .File, false)
+    let b = n_of("b", .File, false)
+    let d = n_of("d", .Dir, true)
+    assert btree.order(a, b, btree.Options {}) == Ordering.Less
+    let small = btree.Node { name: "small", path: "small", kind: .File, size: 10 }
+    let big = btree.Node { name: "big", path: "big", kind: .File, size: 20 }
+    assert btree.order(small, big, btree.Options { sort: .Size }) == Ordering.Greater
+    assert btree.order(big, small, btree.Options { sort: .Size }) == Ordering.Less
+    assert btree.order(d, a, btree.Options { dirs_first: true }) == Ordering.Less
+    assert btree.order(d, a, btree.Options { files_first: true }) == Ordering.Greater
+}
+
+test "order uses cached timestamps and reverse" {
+    let older = btree.Node { name: "older", path: "older", kind: .File, mtime_sec: 100 }
+    let newer = btree.Node { name: "newer", path: "newer", kind: .File, mtime_sec: 200 }
+    assert btree.order(older, newer, btree.Options { sort: .Mtime }) == Ordering.Less
+    assert btree.order(older, newer, btree.Options { sort: .Mtime, reverse: true }) == Ordering.Greater
+    let a = n_of("a", .File, false)
+    let b = n_of("b", .File, false)
+    assert btree.order(a, b, btree.Options { reverse: true }) == Ordering.Greater
+}
+
+test "sort_kids sorts by name, reverse and directory grouping" {
+    let kids: Vec<btree.Node> = []
+    kids.push(n_of("a", .Dir, true))
+    kids.push(n_of("b", .File, false))
+    kids.push(n_of("c", .File, false))
+    btree.sort_kids(mut kids, btree.Options { reverse: true })
+    assert kids[0].name == "c" && kids[1].name == "b" && kids[2].name == "a"
+    btree.sort_kids(mut kids, btree.Options { dirs_first: true })
+    assert kids[0].name == "a"
+    btree.sort_kids(mut kids, btree.Options { files_first: true })
+    assert kids[0].name == "b"
+}
+
+test "count follows tree's empty-root and folded rules" {
+    let empty = btree.Node { name: "empty", path: "empty", kind: .Dir, dir: true }
+    let t = btree.Tally {}
+    btree.count(mut t, empty, true, btree.Options {})
+    assert t.dirs == 0 && t.files == 0
+    let folded = btree.Node { name: "fold", path: "fold", kind: .Dir, dir: true, folded: 2 }
+    let t2 = btree.Tally {}
+    btree.count(mut t2, folded, false, btree.Options {})
+    assert t2.dirs == 3
+    let file = n_of("f", .File, false)
+    let t3 = btree.Tally {}
+    btree.count(mut t3, file, false, btree.Options { dirs_only: true })
+    assert t3.files == 0
+}
+
+test "tally_of counts children and marks missing roots dirty" {
+    let root = n_of("r", .Dir, true)
+    root.entries.push(n_of("f", .File, false))
+    let sub = n_of("s", .Dir, true)
+    sub.entries.push(n_of("g", .File, false))
+    root.entries.push(move sub)
+    let t = btree.tally_of([root], btree.Options {})
+    assert t.dirs == 2 && t.files == 2 && !t.dirty
+    let missing = btree.Node { name: "gone", path: "gone", kind: .Other, missing: true }
+    let t2 = btree.tally_of([missing], btree.Options {})
+    assert t2.dirty
+}
+
+test "report_line pluralizes and handles dirs-only" {
+    provide { std.sys.Clock.Live } {
+        let t = btree.Tally { dirs: 1, files: 1 }
+        assert btree.report_line(t, btree.Options {}) == "1 directory, 1 file\n"
+        let t2 = btree.Tally { dirs: 2, files: 3 }
+        assert btree.report_line(t2, btree.Options {}) == "2 directories, 3 files\n"
+        assert btree.report_line(t2, btree.Options { dirs_only: true }) == "2 directories\n"
+    }
+}
+
+test "json includes metadata and info fields" {
+    provide { std.sys.Clock.Live } {
+        let root = btree.Node { name: "r", path: "r", kind: .Dir, dir: true }
+        let n = btree.Node { name: "f", path: "r/f", kind: .File, mode: 0o100644, size: 7, inode: 9, dev: 3, info: "note" }
+        root.entries.push(move n)
+        let opts = btree.Options { perm: true, size: true, inodes: true, device: true }
+        let text = btree.json([root], btree.look_of(opts)).text.to_str()?
+        assert text.contains("\"mode\":\"0644\",\"prot\":\"-rw-r--r--\"")
+        assert text.contains("\"inode\":9,\"dev\":3")
+        assert text.contains("\"size\":7")
+        assert text.contains("\"info\":\"note\"")
+    }
+}
+
+test "json escapes special name characters" {
+    provide { std.sys.Clock.Live } {
+        let n = btree.Node { name: "a\"b\\c\td", path: "x", kind: .File }
+        let text = btree.json([n], btree.look_of(btree.Options {})).text.to_str()?
+        assert text.contains("\"name\":\"a\\\"b\\\\c\\td\"")
+    }
+}
+
+test "json honors noreport, dirs-only and du totals" {
+    provide { std.sys.Clock.Live } {
+        let root = btree.Node { name: "r", path: "r", kind: .Dir, dir: true, size: 0 }
+        let a = btree.Node { name: "a", path: "r/a", kind: .File, size: 10 }
+        let b = btree.Node { name: "b", path: "r/b", kind: .File, size: 20 }
+        root.entries.push(move a)
+        root.entries.push(move b)
+        let text = btree.json([root], btree.look_of(btree.Options { du: true })).text.to_str()?
+        assert text.contains("\"type\":\"report\",\"size\":0,\"directories\":1,\"files\":2")
+        let root2 = btree.Node { name: "r2", path: "r2", kind: .Dir, dir: true }
+        root2.entries.push(btree.Node { name: "x", path: "r2/x", kind: .File })
+        let text2 = btree.json([root2], btree.look_of(btree.Options { dirs_only: true })).text.to_str()?
+        assert text2.contains("\"type\":\"report\",\"directories\":1")
+        assert !text2.contains("\"files\"")
+        let root3 = btree.Node { name: "r3", path: "r3", kind: .Dir, dir: true }
+        let text3 = btree.json([root3], btree.look_of(btree.Options { report: false })).text.to_str()?
+        assert !text3.contains("\"report\"")
+    }
+}
+
+test "xml escapes names and writes attributes" {
+    provide { std.sys.Clock.Live } {
+        let n = btree.Node { name: "a<b&c\"d", path: "x", kind: .File, mode: 0o100600, info: "i" }
+        let text = btree.xml([n], btree.look_of(btree.Options { perm: true })).text.to_str()?
+        assert text.contains("name=\"a&lt;b&amp;c&quot;d\"")
+        assert text.contains("mode=\"0600\" prot=\"-rw-------\"")
+        assert text.contains("info=\"i\"")
+    }
+}
+
+test "xml link target and report omission" {
+    provide { std.sys.Clock.Live } {
+        let root = btree.Node { name: "r", path: "r", kind: .Dir, dir: true }
+        root.entries.push(btree.Node { name: "l", path: "r/l", kind: .Symlink, target: "t" })
+        let text = btree.xml([root], btree.look_of(btree.Options { report: false })).text.to_str()?
+        assert text.contains("<link name=\"l\" target=\"t\"></link>")
+        assert !text.contains("<report>")
+    }
+}
+
+test "html supports base href, classes, nolinks and info title" {
+    let root = btree.Node { name: "dir", path: "dir", kind: .Dir, dir: true, mode: 0o040755 }
+    root.entries.push(btree.Node { name: "f", path: "dir/f", kind: .File, mode: 0o100644, info: "tip" })
+    let opts = btree.Options { color: true, html_base: "/base/", html_nolinks: false }
+    let listing = provide { std.sys.Clock.Live } { btree.html([root], btree.look_of(opts)) }
+    let text = listing.text.to_str()?
+    assert text.contains("class=\"DIR\" href=\"/base/dir/\"")
+    assert text.contains("title=\"tip\"")
+    let root2 = btree.Node { name: "d", path: "d", kind: .Dir, dir: true }
+    let opts2 = btree.Options { html_nolinks: true }
+    let listing2 = provide { std.sys.Clock.Live } { btree.html([root2], btree.look_of(opts2)) }
+    let text2 = listing2.text.to_str()?
+    assert text2.contains("<a>d</a>")
+}
+
+test "html uses custom title, charset and intro/outro" {
+    let root = btree.Node { name: "d", path: "d", kind: .Dir, dir: true }
+    let opts = btree.Options { html_title: "Custom", charset_name: "ascii" }
+    let look = btree.Look { opts: opts, names: btree.Names {}, authority: "" }
+    let listing = provide { std.sys.Clock.Live } { btree.html([root], look) }
+    let text = listing.text.to_str()?
+    assert text.contains("charset=ascii")
+    assert text.contains("<title>Custom</title>")
+    let root2 = btree.Node { name: "d2", path: "d2", kind: .Dir, dir: true }
+    let opts2 = btree.Options {}
+    let look2 = btree.Look { opts: opts2, names: btree.Names {}, authority: "", intro_text: .Some("INTRO\n"), outro_text: .Some("OUTRO\n") }
+    let listing2 = provide { std.sys.Clock.Live } { btree.html([root2], look2) }
+    let text2 = listing2.text.to_str()?
+    assert text2.starts_with("INTRO\n")
+    assert text2.ends_with("OUTRO\n")
+}
+
+test "kind_name maps every file type" {
+    let fifo = btree.Node { name: "f", path: "f", kind: .Other, mode: 0o010000 }
+    let sock = btree.Node { name: "s", path: "s", kind: .Other, mode: 0o140000 }
+    let ch = btree.Node { name: "c", path: "c", kind: .Other, mode: 0o020000 }
+    let blk = btree.Node { name: "b", path: "b", kind: .Other, mode: 0o060000 }
+    assert btree.kind_name(fifo) == "fifo"
+    assert btree.kind_name(sock) == "socket"
+    assert btree.kind_name(ch) == "char"
+    assert btree.kind_name(blk) == "block"
+}
+
+test "escaped name modes handle control bytes" {
+    let out = std.bytes.Bytes.new()
+    btree.push_escaped(mut out, "a\tb", .Octal)
+    assert out.to_str()? == "a\\011b"
+    let out2 = std.bytes.Bytes.new()
+    btree.push_escaped(mut out2, "a\tb", .Question)
+    assert out2.to_str()? == "a?b"
+    let out3 = std.bytes.Bytes.new()
+    btree.push_escaped(mut out3, "a\tb", .Raw)
+    assert out3.to_str()? == "a\tb"
+}
+
+test "timefmt supports literal percent and epoch seconds" {
+    provide { std.sys.Clock.Live } {
+        assert btree.timefmt(std.time.Timestamp { ns: 0 }, "%s %%") == "0 %"
+    }
+}
+
+test "date_text honors an explicit timefmt" {
+    provide { std.sys.Clock.Live } {
+        let n = btree.Node { name: "f", path: "f", kind: .File, mtime: std.time.Timestamp { ns: 0 } }
+        let opts = btree.Options { date: true, time_fmt: .Some("%s") }
+        assert btree.date_text(n, opts) == "0"
+    }
+}

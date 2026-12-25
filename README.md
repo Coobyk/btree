@@ -20,13 +20,16 @@ src
 
 ## Build and run
 
-Blood 0.0.20 or newer is required (`blood --version`).
+Blood 0.0.22 or newer is required (`blood --version`).
 
 ```console
-$ blood build -o btree        # compile the binary
+$ blood build -o btree        # compile the binary (btree.exe on Windows)
 $ blood test                  # run the test suite
 $ ./btree [OPTIONS] [PATH]...
 ```
+
+On Windows, use Blood's `windows-x86_64` toolchain archive, add its `bin` folder to `PATH`,
+and build with `blood build -o btree.exe`.
 
 `blood run -- [PATH]...` builds and runs it in one step. With no `PATH`, the tree of `.` is
 printed.

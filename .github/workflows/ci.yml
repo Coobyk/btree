@@ -15,7 +15,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - name: Set up Blood
-        uses: anomalyco/blood/.github/actions/setup-blood@v0.0.20
+        uses: anomalyco/blood/.github/actions/setup-blood@v0.0.22
       - name: Check
         run: blood check
       - name: Test
@@ -28,3 +28,23 @@ jobs:
         run: blood build --release -o btree-release
       - name: Smoke test release
         run: ./btree-release --version
+
+  windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Blood
+        shell: pwsh
+        run: |
+          $url = "https://github.com/anomalyco/blood/releases/download/v0.0.22/blood-0.0.22-windows-x86_64.zip"
+          Invoke-WebRequest -Uri $url -OutFile blood.zip
+          Expand-Archive -Path blood.zip -DestinationPath "$env:RUNNER_TEMP\blood" -Force
+          "$env:RUNNER_TEMP\blood\bin" | Out-File -FilePath $env:GITHUB_PATH -Append
+      - name: Check
+        run: blood check
+      - name: Test
+        run: blood test
+      - name: Build
+        run: blood build -o btree.exe
+      - name: Smoke test
+        run: .\btree.exe --version

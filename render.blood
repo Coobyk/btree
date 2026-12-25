@@ -391,15 +391,33 @@ fn url_of(n: btree.Node, root: bool, look: btree.Look) -> str needs { std.sys.Fs
     out.to_str() ?? ""
 }
 
+/// Whether `path` already names an absolute location on this platform.
+pub fn is_absolute(path: str) -> bool {
+    if path.starts_with("/") {
+        return true
+    }
+    if std.os.target() is .Windows {
+        if path.len() >= 3 && path.byte(1) == ':' && (path.byte(2) == '/' || path.byte(2) == '\\') {
+            return true
+        }
+        if path.len() >= 2 && path.byte(0) == '\\' && path.byte(1) == '\\' {
+            return true
+        }
+    }
+    false
+}
+
 /// `path` made absolute against the working directory, without resolving its links.
 pub fn absolute(path: str, cached: str) -> str needs { std.sys.FsSys } {
-    if path.starts_with("/") {
+    if btree.is_absolute(path) {
         return path.clone()
     }
-    let base = if cached.len() > 0 { cached.clone() } else { try { std.sys.cwd()? } catch { std.sys.IoError { .. } => "/".clone() } }
+    let slash = if std.os.target() is .Windows { "/" } else { "/" }
+    let base = if cached.len() > 0 { cached.clone() } else { try { std.sys.cwd()? } catch { std.sys.IoError { .. } => slash.clone() } }
     let full = base.clone()
-    if !full.ends_with("/") {
-        full.push("/")
+    let last = if full.len() > 0 { full.byte(full.len() - 1) } else { 0 }
+    if last != '/' && last != '\\' {
+        full.push(slash)
     }
     full.push(path)
     full

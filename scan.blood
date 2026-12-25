@@ -47,20 +47,21 @@ fn meta_owned(move path: str, move name: str) -> btree.Node needs { std.sys.FsSy
     n
 }
 
-/// Copies a `CStat` into `n` and works out what its link, if any, points at.
-priv fn absorb(mut n: btree.Node, st: std.sys.CStat) needs { std.sys.Fs, std.sys.FsSys } {
-    n.mode = std.sys.stat_mode(st)
-    n.size = btree.size_of(std.sys.stat_size(st))
-    n.mtime = btree.stamp(std.sys.stat_mtime(st))
-    n.ctime = btree.stamp(std.sys.stat_ctime(st))
+/// Copies `st` into `n` and works out what its link, if any, points at.
+priv fn absorb(mut n: btree.Node, st: std.sys.Stat) needs { std.sys.Fs, std.sys.FsSys } {
+    n.mode = st.mode
+    n.size = st.len
+    n.mtime = st.modified
+    n.ctime = st.changed
     n.mtime_sec = btree.seconds(n.mtime)
     n.ctime_sec = btree.seconds(n.ctime)
-    n.inode = std.sys.stat_ino(st)
-    n.dev = std.sys.stat_dev(st)
-    n.uid = std.sys.stat_uid(st)
-    n.gid = std.sys.stat_gid(st)
-    n.kind = btree.kind_of(n.mode)
-    n.dir = btree.is_dir_mode(n.mode)
+    n.inode = st.inode
+    n.dev = st.dev
+    let ids = btree.stat_ids(n.path)
+    n.uid = ids.0
+    n.gid = ids.1
+    n.kind = st.kind
+    n.dir = st.kind is .Dir
     if n.kind is .Symlink {
         n.target = std.sys.Fs.read_link(n.path) ?? ""
         if btree.target_stat(n.path) is .Some(t) {
@@ -147,8 +148,9 @@ priv fn list_children(mut n: btree.Node, mut ctx: btree.Context, depth: u64, mut
         _ => false,
     }
     let lite = !sized_sort && !opts.follow && !opts.one_fs && !(opts.perm || opts.user || opts.group || opts.size || opts.human || opts.si || opts.du || opts.date || opts.inodes || opts.device || opts.acl || opts.selinux || opts.classify || opts.color)
+    let lazy_path = opts.format is .Text && !opts.full_path && !opts.hyperlink
     let kids: Vec<btree.Node> = []
-    for item in raw {
+    for item in move raw {
         let name = item.name
         if !opts.all && name.starts_with(".") {
             continue
@@ -160,8 +162,15 @@ priv fn list_children(mut n: btree.Node, mut ctx: btree.Context, depth: u64, mut
         if opts.pattern is .Some(_) && item.kind is .File && !hit {
             continue
         }
-        let child_path = std.path.join(n.path, name)
-        let kid = if lite { btree.lite_meta(child_path, name.clone(), item.kind) } else { btree.meta_owned(child_path, name.clone()) }
+        if opts.exclude is .Some(pat) && item.kind is .File && btree.matched(pat, name, opts.ignore_case) {
+            continue
+        }
+        let kid = if lazy_path && lite && item.kind is .File {
+            btree.Node { name: name, path: "", kind: .File, dir: false }
+        } else {
+            let child_path = btree.join_path(n.path, name)
+            if lite { btree.lite_meta(child_path, move name, item.kind) } else { btree.meta_owned(child_path, move name) }
+        }
         if filtering && btree.filtered(mut ctx, kid, rules, open, hit) {
             continue
         }
@@ -177,6 +186,18 @@ priv fn list_children(mut n: btree.Node, mut ctx: btree.Context, depth: u64, mut
     btree.sort_kids(mut kids, opts)
     n.entries = kids
     true
+}
+
+/// `parent` and `name` joined with exactly one separator.
+fn join_path(parent: str, name: str) -> str {
+    let s = parent.clone()
+    let sep = if std.os.target() is .Windows { "\\" } else { "/" }
+    let last = if s.len() > 0 { s.byte(s.len() - 1) } else { 0 }
+    if last != '/' && last != '\\' {
+        s.push(sep)
+    }
+    s.push(name)
+    s
 }
 
 /// Identity of the directory a node would walk: its own, or the one its link names.
@@ -207,9 +228,9 @@ priv fn filtered(mut ctx: btree.Context, probe: btree.Node, rules: Vec<btree.Rul
 }
 
 /// Whether `path` is itself a directory, not a link that names one.
-fn is_real_dir(path: str) -> bool needs { std.sys.FsSys } {
+fn is_real_dir(path: str) -> bool needs { std.sys.Fs } {
     if btree.lstat_at(path) is .Some(st) {
-        btree.is_dir_mode(std.sys.stat_mode(st))
+        btree.is_dir_mode(st.mode)
     } else {
         false
     }

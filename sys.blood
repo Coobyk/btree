@@ -1,17 +1,30 @@
 namespace btree
 
 /// The metadata of `path` itself, never of what a link names.
-pub fn lstat_at(path: str) -> Option<std.sys.CStat> needs { std.sys.FsSys } {
+pub fn lstat_at(path: str) -> Option<std.sys.Stat> needs { std.sys.Fs } {
+    let st = try {
+        std.sys.Fs.lstat(path)?
+    } catch {
+        std.sys.IoError { .. } => return .None
+    }
+    .Some(st)
+}
+
+/// The owning user and group ids, where the platform has them.
+pub fn stat_ids(path: str) -> (u32, u32) needs { std.sys.FsSys } {
+    if std.os.target() is .Windows {
+        return (0, 0)
+    }
     let st = std.sys.zero_stat()
     let ok = try {
         std.sys.FsSys.lstat(path, mut st)?
     } catch {
-        std.os.Errno { code: _ } => return .None
+        std.os.Errno { .. } => return (0, 0)
     }
     if ok != 0 {
-        return .None
+        return (0, 0)
     }
-    .Some(st)
+    (std.sys.stat_uid(st), std.sys.stat_gid(st))
 }
 
 /// The metadata of what `path` finally names, following symbolic links.
