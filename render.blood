@@ -383,11 +383,30 @@ fn url_of(n: btree.Node, root: bool, look: btree.Look) -> str needs { std.sys.Fs
     }
     out.push_str(look.authority.clone())
     out.push_str(":")
-    let tail = btree.absolute(n.path, look.cwd)
+    let tail = btree.url_slashes(btree.absolute(n.path, look.cwd))
     if root && n.kind is .Dir {
         tail.push("/")
     }
     btree.push_url_encoded(mut out, tail)
+    out.to_str() ?? ""
+}
+
+/// `path` with Windows separators turned into URL slashes.
+pub fn url_slashes(path: str) -> str {
+    if !(std.os.target() is .Windows) {
+        return path.clone()
+    }
+    let out = std.bytes.Bytes.new()
+    let i = 0
+    while i < path.len() {
+        let c = path.byte(i)
+        if c == '\\' {
+            out.push_byte('/')
+        } else {
+            out.push_byte(c)
+        }
+        i += 1
+    }
     out.to_str() ?? ""
 }
 

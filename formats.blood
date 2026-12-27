@@ -724,7 +724,7 @@ fn push_html_url(mut out: std.bytes.Bytes, n: btree.Node, root: bool, opts: btre
         rest.push(n.path)
         if n.dir { rest.push("/") }
     }
-    btree.push_url_encoded(mut out, rest)
+    btree.push_url_encoded(mut out, btree.url_slashes(rest))
 }
 
 /// Appends `text` with the bytes tree's HTML writer leaves alone kept as they are.

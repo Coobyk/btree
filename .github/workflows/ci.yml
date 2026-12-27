@@ -47,4 +47,17 @@ jobs:
       - name: Build
         run: blood build -o btree.exe
       - name: Smoke test
-        run: .\btree.exe --version
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Path smoke\sub -Force | Out-Null
+          Set-Content -Path smoke\a.txt -Value "hi"
+          $text = (.\btree.exe smoke) -join "`n"
+          if ($text -notmatch "2 directories, 1 file") { throw "unexpected tree output:`n$text" }
+          (Get-Item smoke\a.txt).Attributes = 'Hidden'
+          $hidden = (.\btree.exe smoke) -join "`n"
+          if ($hidden -match "a\.txt") { throw "hidden file was listed without -a" }
+          if ((.\btree.exe -a smoke) -join "`n" -notmatch "a\.txt") { throw "-a did not list hidden file" }
+          "smoke\sub" | Set-Content -Path list.txt
+          if ((.\btree.exe --fromfile list.txt) -join "`n" -notmatch "sub") { throw "--fromfile did not split backslash paths" }
+          $html = (.\btree.exe -H /base smoke) -join "`n"
+          if ($html -match "%5C") { throw "HTML href kept a Windows separator" }

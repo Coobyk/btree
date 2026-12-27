@@ -128,7 +128,7 @@ priv fn list_children(mut n: btree.Node, mut ctx: btree.Context, depth: u64, mut
     if opts.filelimit is .Some(cap) && cap > 0 && !(opts.dirs_only || opts.exclude is .Some(_) || opts.pattern is .Some(_) || opts.gitignore || opts.gitfile is .Some(_) || open) {
         let count: u64 = 0
         for i in 0..raw.len() {
-            if opts.all || !raw[i].name.starts_with(".") {
+            if opts.all || (!raw[i].hidden && !raw[i].name.starts_with(".")) {
                 count += 1
             }
         }
@@ -152,7 +152,7 @@ priv fn list_children(mut n: btree.Node, mut ctx: btree.Context, depth: u64, mut
     let kids: Vec<btree.Node> = []
     for item in move raw {
         let name = item.name
-        if !opts.all && name.starts_with(".") {
+        if !opts.all && (item.hidden || name.starts_with(".")) {
             continue
         }
         if opts.dirs_only && item.kind is .File {
@@ -198,6 +198,15 @@ fn join_path(parent: str, name: str) -> str {
     }
     s.push(name)
     s
+}
+
+/// The parent of `dir` with the host's own path rules, or `""` at a root.
+fn parent_dir(dir: str) -> str {
+    try {
+        std.path.parent_in(std.path.host_flavor(), dir)?
+    } catch {
+        std.NotFound { .. } => "",
+    }
 }
 
 /// Identity of the directory a node would walk: its own, or the one its link names.
@@ -271,8 +280,8 @@ pub fn rules_for(mut ctx: btree.Context, dir: str) -> Vec<btree.Rule> needs { st
             rules.push(rule.clone())
         }
     }
-    if use_ign && dir != "." && dir != "/" {
-        let parent = try { std.path.parent(dir)? } catch { std.NotFound { .. } => "" }
+    if use_ign && dir != "." && dir != "/" && dir != "\\" {
+        let parent = btree.parent_dir(dir)
         if parent.len() > 0 && parent != dir {
             for rule in btree.rules_for(mut ctx, parent) {
                 rules.push(rule.clone())
@@ -280,7 +289,7 @@ pub fn rules_for(mut ctx: btree.Context, dir: str) -> Vec<btree.Rule> needs { st
         }
     }
     if use_ign {
-        let file = std.path.join(dir, ".gitignore")
+        let file = btree.join_path(dir, ".gitignore")
         if btree.read_text_at(file) is .Some(text) {
             btree.push_rules(mut rules, text)
         }
@@ -633,15 +642,35 @@ fn fill_paths(mut root: btree.Node, text: str, opts: btree.Options) {
         if line.len() == 0 {
             continue
         }
-        let clean = ""
-        if line.starts_with("/") {
-            clean.push(line[1..])
-        } else {
-            clean.push(line)
-        }
-        let parts = clean.split("/")
+        let start = if btree.is_path_sep(line.byte(0)) { 1 } else { 0 }
+        let parts = btree.split_path_components(line[start..])
         btree.insert_path(mut root, parts, 0, opts)
     }
+}
+
+/// Whether `c` separates path components on this host.
+fn is_path_sep(c: u8) -> bool {
+    c == '/' || (std.os.target() is .Windows && c == '\\')
+}
+
+/// `text` split into path components on the host's separators.
+fn split_path_components(text: str) -> Vec<str> {
+    let parts: Vec<str> = []
+    let start = 0
+    let i = 0
+    while i < text.len() {
+        if btree.is_path_sep(text.byte(i)) {
+            if i > start {
+                parts.push(text[start..i].clone())
+            }
+            start = i + 1
+        }
+        i += 1
+    }
+    if text.len() > start {
+        parts.push(text[start..].clone())
+    }
+    parts
 }
 
 /// Inserts the path components of `parts` from `at` on below `n`.
@@ -784,8 +813,8 @@ pub fn info_for(mut ctx: btree.Context, dir: str) -> Vec<btree.InfoRule> needs {
         return found.clone()
     }
     let rules: Vec<btree.InfoRule> = []
-    if ctx.opts.info && dir != "." && dir != "/" {
-        let parent = try { std.path.parent(dir)? } catch { std.NotFound { .. } => "" }
+    if ctx.opts.info && dir != "." && dir != "/" && dir != "\\" {
+        let parent = btree.parent_dir(dir)
         if parent.len() > 0 && parent != dir {
             for rule in btree.info_for(mut ctx, parent) {
                 rules.push(rule.clone())
@@ -809,7 +838,7 @@ pub fn info_for(mut ctx: btree.Context, dir: str) -> Vec<btree.InfoRule> needs {
         }
     }
     if ctx.opts.info {
-        let file = std.path.join(dir, ".info")
+        let file = btree.join_path(dir, ".info")
         for rule in btree.read_info_file(file) {
             rules.push(rule.clone())
         }

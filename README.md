@@ -29,7 +29,8 @@ $ ./btree [OPTIONS] [PATH]...
 ```
 
 On Windows, use Blood's `windows-x86_64` toolchain archive, add its `bin` folder to `PATH`,
-and build with `blood build -o btree.exe`.
+and build with `blood build -o btree.exe`. Each release also ships `btree-windows-x86_64.zip`
+holding `btree.exe`. Files with the Windows hidden attribute are skipped unless `-a` is given.
 
 `blood run -- [PATH]...` builds and runs it in one step. With no `PATH`, the tree of `.` is
 printed.

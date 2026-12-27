@@ -270,25 +270,38 @@ pub fn format_of(cmd: btree.Btree) -> btree.Format {
 }
 
 /// Whether this run is painted: `-C` always, `-n` never, otherwise a terminal without `NO_COLOR`.
-pub fn wants_color(cmd: btree.Btree) -> bool needs { std.sys.Env, std.sys.Stdio } {
+pub fn wants_color(cmd: btree.Btree) -> bool needs { std.sys.Env, std.sys.Stdio, std.os.Libc } {
+    if cmd.no_color {
+        return false
+    }
     if cmd.colorize {
-        true
-    } else if cmd.no_color {
-        false
+        return btree.vt_ready()
+    }
+    if std.sys.Env.var("NO_COLOR") is .Some(_) {
+        return false
+    }
+    std.sys.Stdio.is_tty(1) && btree.vt_ready()
+}
+
+/// Whether the terminal can interpret ANSI escapes; legacy Windows consoles need them enabled.
+fn vt_ready() -> bool needs { std.os.Libc } {
+    if std.os.target() is .Windows {
+        std.sys.enable_vt_if_console(1)
     } else {
-        std.sys.Stdio.is_tty(1) && std.sys.Env.var("NO_COLOR") is .None
+        true
     }
 }
 
 /// The host name `--hyperlink` puts in its URLs.
-pub fn host_name(cmd: btree.Btree) -> str needs { std.sys.Env, std.sys.Fs } {
+pub fn host_name(cmd: btree.Btree) -> str needs { std.sys.Env } {
     if cmd.authority is .Some(name) {
         return name.clone()
     }
-    if std.sys.Env.var("HOSTNAME") is .Some(name) {
-        return name.trim()
+    try {
+        std.sys.Env.hostname()?
+    } catch {
+        std.sys.IoError { .. } => "localhost".clone(),
     }
-    (std.sys.Fs.read_text("/proc/sys/kernel/hostname") ?? "").trim()
 }
 
 /// Whether this invocation can write its text listing progressively.
@@ -297,7 +310,7 @@ pub fn can_stream(cmd: btree.Btree) -> bool {
 }
 
 /// Streams a plain text listing to standard output as it walks the tree.
-pub fn stream_cmd(move cmd: btree.Btree) -> bool needs { std.sys.FsSys, std.sys.Fs, std.sys.Clock, std.sys.Stdio, std.sys.Env } fails { std.sys.IoError } {
+pub fn stream_cmd(move cmd: btree.Btree) -> bool needs { std.sys.FsSys, std.sys.Fs, std.sys.Clock, std.sys.Stdio, std.sys.Env, std.os.Libc } fails { std.sys.IoError } {
     let opts = btree.options(cmd, btree.wants_color(cmd))
     let names = if opts.user || opts.group { btree.load_names(opts.user, opts.group) } else { btree.Names {} }
     let ctx = btree.Context { opts: opts.clone(), names: btree.Names { users: names.users.clone(), groups: names.groups.clone() }, git: Map.new(), infos: Map.new() }
@@ -308,7 +321,7 @@ pub fn stream_cmd(move cmd: btree.Btree) -> bool needs { std.sys.FsSys, std.sys.
 }
 
 /// Renders every path the command names.
-pub fn render(cmd: btree.Btree) -> btree.Listing needs { std.sys.FsSys, std.sys.Fs, std.sys.Clock, std.sys.Stdio, std.sys.Env } {
+pub fn render(cmd: btree.Btree) -> btree.Listing needs { std.sys.FsSys, std.sys.Fs, std.sys.Clock, std.sys.Stdio, std.sys.Env, std.os.Libc } {
     let opts = btree.options(cmd, btree.wants_color(cmd))
     let names = if opts.user || opts.group { btree.load_names(opts.user, opts.group) } else { btree.Names {} }
     let ctx = btree.Context { opts: opts.clone(), names: btree.Names { users: names.users.clone(), groups: names.groups.clone() }, git: Map.new(), infos: Map.new() }
@@ -368,7 +381,7 @@ pub fn roots(mut ctx: btree.Context, dirs: Vec<str>) -> Vec<btree.Node> needs { 
     out
 }
 
-pub fn main() -> u8 needs { std.sys.FsSys, std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Clock } {
+pub fn main() -> u8 needs { std.sys.FsSys, std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Clock, std.os.Libc } {
     try {
         let cmd = cli.parse<btree.Btree>(std.os.args())?
         if cmd.depth is .Some(levels) && levels == 0 {
